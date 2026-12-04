@@ -28,6 +28,7 @@ pub(crate) fn portable_spicetify_dir() -> Option<PathBuf> {
     None
 }
 
+#[allow(clippy::unnecessary_wraps, reason = "matches the cross-platform registration API")]
 pub(crate) fn register_url_scheme() -> crate::error::Result<()> {
     Ok(())
 }

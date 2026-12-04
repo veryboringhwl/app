@@ -13,7 +13,7 @@ pub use self::snapshot::{CatalogModule, CatalogSnapshot, CatalogVersion};
 use self::blacklist::{BLACKLIST_CACHE, Blacklist, fetch_blacklist};
 use crate::context::AppContext;
 use crate::error::Result;
-use crate::module::vault::{StoreIdentifier, Vault, VersionRecord, compare_versions};
+use crate::module::vault::{StoreIdentifier, compare_versions};
 
 const MODULES_CATALOG_URL: &str =
     "https://raw.githubusercontent.com/veryboringhwl/modules/main/vault.json";
@@ -23,7 +23,7 @@ pub const CATALOG_TTL: Duration = Duration::from_mins(5);
 
 #[derive(Debug, Clone)]
 pub struct Catalog {
-    vault: Vault,
+    data: CatalogSnapshot,
     blacklist: Blacklist,
     fetched_at: Instant,
     spotify: semver::Version,
@@ -34,13 +34,14 @@ impl Catalog {
         let client = crate::http::client(20)?;
         let spotify = semver::Version::new(spotify.major, spotify.minor, spotify.patch);
 
-        let catalog = fetch_vault(&client, MODULES_CATALOG_URL, true)
+        let mut data = fetch_catalog(&client, MODULES_CATALOG_URL, true)
             .await?
             .ok_or_else(|| anyhow::anyhow!("module catalog not found at {MODULES_CATALOG_URL}"))?;
-        let mut vault = catalog;
 
-        if let Some(catalog) = fetch_vault(&client, PKGS_CATALOG_URL, false).await? {
-            vault.merge_missing_modules(catalog);
+        if let Some(extra) = fetch_catalog(&client, PKGS_CATALOG_URL, false).await? {
+            for (module, entry) in extra.modules {
+                let _ = data.modules.entry(module).or_insert(entry);
+            }
         }
 
         let blacklist = match fetch_blacklist(&client).await {
@@ -75,7 +76,7 @@ impl Catalog {
             }
         };
 
-        Ok(Self { vault, blacklist, fetched_at: Instant::now(), spotify })
+        Ok(Self { data, blacklist, fetched_at: Instant::now(), spotify })
     }
 
     #[must_use]
@@ -83,8 +84,13 @@ impl Catalog {
         self.fetched_at.elapsed() > CATALOG_TTL
     }
 
-    fn supports_spotify(&self, store: &VersionRecord) -> bool {
-        store.dependencies.get("Spotify").is_none_or(|requirement| {
+    #[must_use]
+    pub fn snapshot(&self) -> CatalogSnapshot {
+        self.data.clone()
+    }
+
+    fn supports_spotify(&self, version: &CatalogVersion) -> bool {
+        version.dependencies.get("Spotify").is_none_or(|requirement| {
             semver::VersionReq::parse(requirement)
                 .is_ok_and(|requirement| requirement.matches(&self.spotify))
         })
@@ -92,7 +98,7 @@ impl Catalog {
 
     #[must_use]
     pub(crate) fn recommended(&self) -> Vec<&str> {
-        self.vault
+        self.data
             .recommended
             .iter()
             .filter(|module| self.resolve(module.as_str()).is_ok())
@@ -105,15 +111,15 @@ impl Catalog {
             return Ok(StoreIdentifier::parse(raw)?);
         }
 
-        let module = self.vault.modules.get(raw).ok_or_else(|| {
+        let module = self.data.modules.get(raw).ok_or_else(|| {
             anyhow::anyhow!("module '{raw}' has no catalog entry for Spotify {}", self.spotify)
         })?;
 
         let version = module
             .versions
             .iter()
-            .filter(|(version, store)| {
-                self.blacklist.blocked(raw, version).is_none() && self.supports_spotify(store)
+            .filter(|(version, entry)| {
+                self.blacklist.blocked(raw, version).is_none() && self.supports_spotify(entry)
             })
             .map(|(version, _)| version)
             .max_by(|left, right| compare_versions(left.as_str(), right.as_str()))
@@ -132,7 +138,7 @@ impl Catalog {
         module: &str,
         requirement: &semver::VersionReq,
     ) -> Result<StoreIdentifier> {
-        let entry = self.vault.modules.get(module).ok_or_else(|| {
+        let entry = self.data.modules.get(module).ok_or_else(|| {
             anyhow::anyhow!("module '{module}' has no catalog entry for Spotify {}", self.spotify)
         })?;
 
@@ -161,20 +167,23 @@ impl Catalog {
     }
 
     #[must_use]
-    pub(crate) fn version(&self, id: &StoreIdentifier) -> Option<&VersionRecord> {
-        self.vault.get_version(id)
+    pub(crate) fn version(&self, id: &StoreIdentifier) -> Option<&CatalogVersion> {
+        self.data
+            .modules
+            .get(id.module_identifier())
+            .and_then(|module| module.versions.get(id.version()))
     }
 
     #[must_use]
     pub(crate) fn dependencies(&self, id: &StoreIdentifier) -> BTreeMap<String, String> {
-        self.version(id).map_or_default(|store| store.dependencies.clone())
+        self.version(id).map_or_default(|version| version.dependencies.clone())
     }
 
     pub(crate) fn ensure_compatible(&self, id: &StoreIdentifier) -> Result<()> {
-        let Some(store) = self.version(id) else {
+        let Some(version) = self.version(id) else {
             return Ok(());
         };
-        if self.supports_spotify(store) {
+        if self.supports_spotify(version) {
             return Ok(());
         }
         bail!("module '{id}' does not support Spotify {}", self.spotify)
@@ -205,7 +214,11 @@ pub(crate) fn fetch_blocking(ctx: &AppContext) -> Result<Catalog> {
     runtime.block_on(Catalog::fetch(&version, &ctx.spicetify_dir))
 }
 
-async fn fetch_vault(client: &reqwest::Client, url: &str, strict: bool) -> Result<Option<Vault>> {
+async fn fetch_catalog(
+    client: &reqwest::Client,
+    url: &str,
+    strict: bool,
+) -> Result<Option<CatalogSnapshot>> {
     let response = client.get(url).send().await.with_context(|| format!("fetching {url}"))?;
     if response.status() == reqwest::StatusCode::NOT_FOUND {
         return Ok(None);
@@ -213,8 +226,8 @@ async fn fetch_vault(client: &reqwest::Client, url: &str, strict: bool) -> Resul
 
     let response = response.error_for_status().with_context(|| format!("fetching {url}"))?;
     let body = response.text().await.with_context(|| format!("reading {url}"))?;
-    let mut vault: Vault = match serde_json::from_str(&body) {
-        Ok(vault) => vault,
+    let mut catalog: CatalogSnapshot = match serde_json::from_str(&body) {
+        Ok(catalog) => catalog,
         Err(error) if !strict => {
             tracing::warn!(url, error = %error, "ignoring malformed optional module catalog");
             return Ok(None);
@@ -222,32 +235,33 @@ async fn fetch_vault(client: &reqwest::Client, url: &str, strict: bool) -> Resul
         Err(error) => return Err(error).with_context(|| format!("parsing {url}")),
     };
     if strict {
-        validate_catalog(&vault).with_context(|| format!("validating {url}"))?;
+        validate_catalog(&catalog).with_context(|| format!("validating {url}"))?;
     } else {
-        retain_valid(&mut vault);
+        retain_valid(&mut catalog);
     }
-    Ok(Some(vault))
+    Ok(Some(catalog))
 }
 
-fn retain_valid(vault: &mut Vault) {
-    vault.modules.retain(|module, entry| {
-        entry.versions.retain(|version, store| {
-            StoreIdentifier::new(module, version).is_ok_and(|id| validate_store(&id, store).is_ok())
+fn retain_valid(catalog: &mut CatalogSnapshot) {
+    catalog.modules.retain(|module, entry| {
+        entry.versions.retain(|version, record| {
+            StoreIdentifier::new(module, version)
+                .is_ok_and(|id| validate_version(&id, record).is_ok())
         });
         !entry.versions.is_empty()
     });
 }
 
-fn validate_catalog(vault: &Vault) -> Result<()> {
-    for (module, entry) in &vault.modules {
-        for (version, store) in &entry.versions {
+fn validate_catalog(catalog: &CatalogSnapshot) -> Result<()> {
+    for (module, entry) in &catalog.modules {
+        for (version, record) in &entry.versions {
             let id = StoreIdentifier::new(module, version)?;
-            validate_store(&id, store)?;
+            validate_version(&id, record)?;
         }
     }
 
-    for module in &vault.recommended {
-        if !vault.modules.contains_key(module) {
+    for module in &catalog.recommended {
+        if !catalog.modules.contains_key(module) {
             bail!("catalog recommended entry '{module}' has no module entry");
         }
     }
@@ -255,12 +269,12 @@ fn validate_catalog(vault: &Vault) -> Result<()> {
     Ok(())
 }
 
-fn validate_store(id: &StoreIdentifier, store: &VersionRecord) -> Result<()> {
-    if store.artifacts.len() != 1 {
+fn validate_version(id: &StoreIdentifier, version: &CatalogVersion) -> Result<()> {
+    if version.artifacts.len() != 1 {
         bail!("catalog entry '{id}' must have exactly one artifact");
     }
 
-    let Some(artifact) = store.artifacts.first() else {
+    let Some(artifact) = version.artifacts.first() else {
         bail!("catalog entry '{id}' has no artifact");
     };
     let url = url::Url::parse(artifact)
@@ -274,11 +288,13 @@ fn validate_store(id: &StoreIdentifier, store: &VersionRecord) -> Result<()> {
         bail!("catalog entry '{id}' points at a private host");
     }
 
-    if store.checksum.len() != 64 || !store.checksum.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+    if version.checksum.len() != 64
+        || !version.checksum.bytes().all(|byte| byte.is_ascii_hexdigit())
+    {
         bail!("catalog entry '{id}' must have a SHA-256 checksum");
     }
 
-    if let Some(requirement) = store.dependencies.get("Spotify") {
+    if let Some(requirement) = version.dependencies.get("Spotify") {
         semver::VersionReq::parse(requirement)
             .with_context(|| {
                 format!("catalog entry '{id}' has an invalid Spotify requirement '{requirement}'")

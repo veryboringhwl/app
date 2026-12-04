@@ -31,7 +31,7 @@ pub(crate) fn command(program: impl AsRef<OsStr>) -> std::process::Command {
 }
 
 #[cfg(not(windows))]
-pub(crate) fn command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
+pub(crate) fn command(program: impl AsRef<OsStr>) -> std::process::Command {
     std::process::Command::new(program)
 }
 

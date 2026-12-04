@@ -156,18 +156,28 @@ pub fn wait_for_spotify_updater() {
                 udata: std::ptr::null_mut(),
             })
             .collect();
+        let Ok(change_count) = libc::c_int::try_from(changes.len()) else {
+            if unsafe { libc::close(kqueue) } != 0 {
+                tracing::debug!("failed to close kqueue handle");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            continue;
+        };
+
         let mut event: libc::kevent = unsafe { std::mem::zeroed() };
         let count = unsafe {
             libc::kevent(
                 kqueue,
                 changes.as_ptr(),
-                changes.len() as libc::c_int,
+                change_count,
                 std::ptr::from_mut(&mut event),
                 1,
                 std::ptr::null(),
             )
         };
-        unsafe { libc::close(kqueue) };
+        if unsafe { libc::close(kqueue) } != 0 {
+            tracing::debug!("failed to close kqueue handle");
+        }
 
         if count <= 0 {
             std::thread::sleep(std::time::Duration::from_millis(100));

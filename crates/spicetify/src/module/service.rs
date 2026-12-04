@@ -218,11 +218,16 @@ impl ModuleService {
     fn install_entry(&self, catalog: &Catalog, id: &StoreIdentifier) -> Result<()> {
         catalog.ensure_allowed(id)?;
 
-        let mut store = catalog
+        let version = catalog
             .version(id)
             .cloned()
             .ok_or_else(|| anyhow!("module '{id}' has no catalog entry for this Spotify build"))?;
-        store.installed = false;
+        let store = VersionRecord {
+            installed: false,
+            artifacts: version.artifacts,
+            checksum: version.checksum,
+            dependencies: version.dependencies,
+        };
 
         let existed = vault::load(&self.paths.vault_path)?.get_version(id).is_some();
         store::upsert_version(&self.paths, id, store)?;

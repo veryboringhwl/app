@@ -139,12 +139,6 @@ impl Vault {
         self.modules.get_mut(&id.module_identifier).and_then(|m| m.versions.get_mut(&id.version))
     }
 
-    pub(crate) fn merge_missing_modules(&mut self, other: Self) {
-        for (module, entry) in other.modules {
-            let _module = self.modules.entry(module).or_insert(entry);
-        }
-    }
-
     pub(crate) fn set_version(&mut self, id: &StoreIdentifier, store: VersionRecord) {
         let m = self.get_module_mut(&id.module_identifier);
         drop(m.versions.insert(id.version.clone(), store));
