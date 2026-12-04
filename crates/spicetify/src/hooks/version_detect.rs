@@ -1,5 +1,4 @@
 use std::path::Path;
-use std::process::Command;
 use std::sync::LazyLock;
 
 use regex::Regex;
@@ -34,7 +33,7 @@ fn detect_version(exec_path: &Path) -> Result<String> {
     if let Some(bundle) = app_base
         && bundle.extension().is_some_and(|e| e == "app")
     {
-        let output = Command::new("mdls")
+        let output = crate::platform::command("mdls")
             .args(["-name", "kMDItemVersion", "-raw", &bundle.to_string_lossy()])
             .output()
             .map_err(|e| anyhow::anyhow!("failed to run mdls: {e}"))?;
@@ -46,7 +45,7 @@ fn detect_version(exec_path: &Path) -> Result<String> {
         }
     }
 
-    let output = Command::new("sh")
+    let output = crate::platform::command("sh")
         .args([
             "-c",
             "defaults read /Applications/Spotify.app/Contents/Info CFBundleShortVersionString",
@@ -66,7 +65,7 @@ fn detect_version(exec_path: &Path) -> Result<String> {
 
 #[cfg(target_os = "linux")]
 fn detect_version(exec_path: &Path) -> Result<String> {
-    if let Ok(output) = Command::new(exec_path).arg("--version").output() {
+    if let Ok(output) = crate::platform::command(exec_path).arg("--version").output() {
         let stdout = String::from_utf8_lossy(&output.stdout);
         if let Some(version) =
             VERSION_RE.captures(&stdout).and_then(|c| c.get(1).map(|m| m.as_str().to_string()))
@@ -76,7 +75,7 @@ fn detect_version(exec_path: &Path) -> Result<String> {
     }
 
     let re = Regex::new(r"^Version:\s*(\S+)").expect("valid regex");
-    if let Ok(output) = Command::new("dpkg").args(["-s", "spotify-client"]).output() {
+    if let Ok(output) = crate::platform::command("dpkg").args(["-s", "spotify-client"]).output() {
         let text = String::from_utf8_lossy(&output.stdout);
         if let Some(version) =
             re.captures(&text).and_then(|c| c.get(1).map(|m| m.as_str().to_string()))
@@ -85,8 +84,9 @@ fn detect_version(exec_path: &Path) -> Result<String> {
         }
     }
 
-    if let Ok(output) =
-        Command::new("rpm").args(["-q", "--queryformat", "%{VERSION}", "spotify-client"]).output()
+    if let Ok(output) = crate::platform::command("rpm")
+        .args(["-q", "--queryformat", "%{VERSION}", "spotify-client"])
+        .output()
     {
         let version = String::from_utf8_lossy(&output.stdout).trim().to_string();
         if !version.is_empty() {
@@ -102,7 +102,7 @@ fn detect_version(exec_path: &Path) -> Result<String> {
     let ps_script =
         format!("(Get-Item -LiteralPath '{}').VersionInfo.ProductVersion", exec_path.display());
 
-    let output = Command::new("powershell.exe")
+    let output = crate::platform::command("powershell.exe")
         .args(["-NoProfile", "-NonInteractive", "-Command", &ps_script])
         .output()
         .map_err(|e| anyhow::anyhow!("failed to run powershell: {e}"))?;

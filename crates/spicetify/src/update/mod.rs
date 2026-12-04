@@ -2,7 +2,6 @@ pub mod release;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
 
 use anyhow::Context;
 pub use release::{ChecksumError, ReleaseInfo};
@@ -34,7 +33,7 @@ pub async fn check_for_update() -> Result<Option<ReleaseInfo>> {
 pub struct StagedUpdate {
     pub version: String,
     new_binary: PathBuf,
-    daemon_binary: Option<PathBuf>,
+    daemon_binary: PathBuf,
     staging_dir: PathBuf,
 }
 
@@ -74,11 +73,15 @@ pub async fn download_update(
     let new_binary = staging_dir.join(release::binary_name());
     verify_staged_binary(&new_binary)?;
 
-    let daemon_binary = {
-        let daemon_name = crate::daemon::daemon_binary_name();
-        let p = staging_dir.join(daemon_name);
-        if p.exists() { Some(p) } else { None }
-    };
+    let daemon_binary = staging_dir.join(crate::daemon::daemon_binary_name());
+    if !daemon_binary.exists() {
+        anyhow::bail!(
+            "release archive does not contain {}; refusing a partial update",
+            crate::daemon::daemon_binary_name()
+        );
+    }
+    verify_staged_binary(&daemon_binary)
+        .context("updated daemon binary failed its --version check")?;
 
     Ok(StagedUpdate { version, new_binary, daemon_binary, staging_dir })
 }
@@ -87,31 +90,31 @@ pub fn install_update(staged: &StagedUpdate) -> Result<()> {
     let current_exe = std::env::current_exe()?;
     let install_dir = current_exe.parent().context("exe has no parent dir")?;
 
-    if let Some(daemon) = &staged.daemon_binary {
-        let daemon_path = install_dir.join(crate::daemon::daemon_binary_name());
-        if daemon_path.exists() {
-            crate::daemon::shutdown_daemon();
-            let deadline = std::time::Instant::now() + Duration::from_secs(5);
-            while crate::daemon::is_daemon_running() {
-                if std::time::Instant::now() > deadline {
-                    tracing::warn!("daemon did not shut down within 5s; replacing binary anyway");
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(50));
-            }
-            replace_binary(daemon, &daemon_path).context("failed to replace daemon binary")?;
-        }
+    let daemon_path = install_dir.join(crate::daemon::daemon_binary_name());
+    let daemon_was_running = crate::daemon::is_daemon_running();
+    let daemon_installed = crate::daemon::DaemonManager::create().is_installed();
+
+    if daemon_was_running {
+        crate::daemon::shutdown_daemon();
     }
 
-    replace_binary(&staged.new_binary, &current_exe).context("failed to replace main binary")?;
+    replace_binary(&staged.daemon_binary, &daemon_path)
+        .context("failed to replace daemon binary")?;
+    self_replace::self_replace(&staged.new_binary).context("failed to replace main binary")?;
 
     if let Err(e) = std::fs::remove_dir_all(&staged.staging_dir) {
         tracing::warn!(error = %e, "failed to remove staging dir");
     }
 
+    if (daemon_was_running || daemon_installed)
+        && let Err(error) = crate::daemon::DaemonManager::create().restart()
+    {
+        tracing::error!(%error, "failed to restart the updated daemon");
+    }
+
     tracing::info!(version = %staged.version, "spawning updated binary");
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let child = std::process::Command::new(&current_exe)
+    let child = crate::platform::command(&current_exe)
         .args(&args)
         .spawn()
         .context("failed to spawn updated binary")?;
@@ -136,28 +139,35 @@ fn install_dir() -> Result<PathBuf> {
 
 fn replace_binary(new: &Path, target: &Path) -> Result<()> {
     let backup = target.with_extension("old");
+    let had_target = target.exists();
 
-    if let Err(e) = std::fs::remove_file(&backup) {
+    if let Err(e) = std::fs::remove_file(&backup)
+        && e.kind() != std::io::ErrorKind::NotFound
+    {
         tracing::warn!(error = %e, "failed to remove old backup");
     }
 
-    std::fs::rename(target, &backup).with_context(|| {
-        format!(
-            "failed to rename {} to {}; close other processes holding a lock",
-            target.display(),
-            backup.display()
-        )
-    })?;
+    if had_target {
+        std::fs::rename(target, &backup).with_context(|| {
+            format!(
+                "failed to rename {} to {}; close other processes holding a lock",
+                target.display(),
+                backup.display()
+            )
+        })?;
+    }
 
     if let Err(e) = std::fs::rename(new, target) {
-        if let Err(rollback) = std::fs::rename(&backup, target) {
-            tracing::error!(
-                error = %e,
-                rollback_error = %rollback,
-                "binary replace failed; rollback also failed; attempting copy as fallback"
-            );
-        } else {
-            tracing::warn!(error = %e, "binary rename failed, rolled back; attempting copy");
+        if had_target {
+            if let Err(rollback) = std::fs::rename(&backup, target) {
+                tracing::error!(
+                    error = %e,
+                    rollback_error = %rollback,
+                    "binary replace failed; rollback also failed; attempting copy as fallback"
+                );
+            } else {
+                tracing::warn!(error = %e, "binary rename failed, rolled back; attempting copy");
+            }
         }
 
         let copied = std::fs::copy(new, target).with_context(|| {
@@ -183,7 +193,7 @@ fn replace_binary(new: &Path, target: &Path) -> Result<()> {
         }
     }
 
-    if let Err(e) = std::fs::remove_file(&backup) {
+    if had_target && let Err(e) = std::fs::remove_file(&backup) {
         tracing::warn!(error = %e, "failed to remove backup binary");
     }
 
@@ -287,7 +297,7 @@ fn extract_archive(archive_path: &Path, dest: &Path) -> Result<()> {
 }
 
 fn verify_staged_binary(path: &Path) -> Result<()> {
-    let output = std::process::Command::new(path)
+    let output = crate::platform::command(path)
         .arg("--version")
         .output()
         .context("failed to run staged binary --version")?;

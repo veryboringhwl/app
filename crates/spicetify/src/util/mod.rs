@@ -1,9 +1,11 @@
 use thiserror::Error;
 
 pub(crate) mod archive;
+pub(crate) mod hash;
 pub(crate) mod link;
 
 pub(crate) use archive::{untar_zst_bytes, unzip_file};
+pub(crate) use hash::sha256_hex;
 pub(crate) use link::{create_dir_link, remove_dir_link};
 
 #[derive(Debug, Error)]
@@ -16,6 +18,9 @@ pub(crate) enum ArchiveError {
 
     #[error("illegal path in archive: {0}")]
     IllegalPath(String),
+
+    #[error("archive limit exceeded: {0}")]
+    Limit(String),
 }
 
 #[must_use]

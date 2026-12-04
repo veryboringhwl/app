@@ -6,9 +6,9 @@ pub(crate) fn create_dir_link(target: &Path, link: &Path) -> Result<()> {
     if let Some(parent) = link.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    if link.exists() {
-        remove_dir_link(link)?;
-    }
+
+    replace_existing_link(link)?;
+
     #[cfg(unix)]
     {
         std::os::unix::fs::symlink(target, link)?;
@@ -16,30 +16,38 @@ pub(crate) fn create_dir_link(target: &Path, link: &Path) -> Result<()> {
     }
     #[cfg(windows)]
     {
-        std::os::windows::fs::junction_point(target, link)
-            .map_err(|e| anyhow::anyhow!("junction create failed: {e}"))?;
+        junction::create(target, link)
+            .map_err(|error| anyhow::anyhow!("failed to create module link: {error}"))?;
         Ok(())
+    }
+}
+
+fn replace_existing_link(link: &Path) -> Result<()> {
+    match std::fs::symlink_metadata(link) {
+        Ok(metadata) if metadata.file_type().is_symlink() => remove_dir_link(link),
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.into()),
     }
 }
 
 #[cfg(windows)]
 pub(crate) fn remove_dir_link(link: &Path) -> Result<()> {
-    if let Err(e) = std::fs::remove_dir(link)
-        && e.kind() != std::io::ErrorKind::NotFound
-    {
-        return Err(anyhow::anyhow!("junction delete failed: {e}"));
+    match std::fs::remove_dir(link) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(anyhow::anyhow!("failed to remove module link: {error}")),
     }
-    Ok(())
 }
 
 #[cfg(not(windows))]
 pub(crate) fn remove_dir_link(link: &Path) -> Result<()> {
     match std::fs::remove_file(link) {
         Ok(()) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::IsADirectory => {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::IsADirectory => {
             std::fs::remove_dir_all(link).map_err(Into::into)
         }
-        Err(e) => Err(e.into()),
+        Err(error) => Err(error.into()),
     }
 }

@@ -1,9 +1,8 @@
-#![cfg_attr(windows, feature(junction_point))]
-
 pub mod commands;
 pub mod context;
 pub mod daemon;
 pub mod error;
+pub mod spa;
 pub use i18n_embed_fl;
 pub mod hooks;
 pub mod http;
@@ -11,6 +10,9 @@ pub mod lifecycle;
 pub mod locale;
 pub mod logging;
 pub(crate) mod module;
+pub mod net;
+pub use module::catalog::{CATALOG_TTL, Catalog, CatalogModule, CatalogSnapshot, CatalogVersion};
+pub use module::service::{DisableOutcome, ModuleService, ModuleUpdate};
 pub mod platform;
 pub mod process;
 pub mod update;

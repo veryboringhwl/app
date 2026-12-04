@@ -1,0 +1,171 @@
+use std::path::Path;
+
+use anyhow::anyhow;
+use serde::Serialize;
+
+use crate::error::Result;
+use crate::module::catalog::Catalog;
+use crate::module::vault::{self, StoreIdentifier};
+use crate::module::{ModulePaths, resolve};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ModuleUpdate {
+    pub id: String,
+    pub current: String,
+    pub target: String,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DisableOutcome {
+    Disabled,
+    ConfirmationRequired { dependants: Vec<String> },
+}
+
+pub struct ModuleService {
+    paths: ModulePaths,
+}
+
+impl ModuleService {
+    pub fn new(config_root: &Path) -> Self {
+        Self { paths: ModulePaths::from_config_root(config_root) }
+    }
+
+    pub fn install(&self, catalog: &Catalog, request: &str) -> Result<()> {
+        self.apply_install(catalog, request, false)
+    }
+
+    pub fn install_and_enable(&self, catalog: &Catalog, request: &str) -> Result<()> {
+        self.apply_install(catalog, request, true)
+    }
+
+    fn apply_install(&self, catalog: &Catalog, request: &str, enable: bool) -> Result<()> {
+        let vault = vault::load(&self.paths.vault_path)?;
+        let plan = resolve::install_plan(catalog, &vault, request)?;
+
+        for id in &plan.installs {
+            self.install_entry(catalog, id)?;
+        }
+
+        if enable {
+            for id in &plan.enables {
+                super::enable(&self.paths, id)?;
+            }
+        }
+
+        Ok(())
+    }
+
+    pub fn install_recommended(&self, catalog: &Catalog) -> Result<()> {
+        let recommended = catalog.recommended();
+        if recommended.is_empty() {
+            anyhow::bail!("the module catalog has no recommended modules for this Spotify build");
+        }
+
+        for module_name in recommended {
+            self.install_and_enable(catalog, module_name)?;
+        }
+
+        Ok(())
+    }
+
+    pub fn updates(&self, catalog: &Catalog) -> Result<Vec<ModuleUpdate>> {
+        let vault = vault::load(&self.paths.vault_path)?;
+        let targets = resolve::update_plan(catalog, &vault)?;
+
+        Ok(targets
+            .into_iter()
+            .map(|target| {
+                let module = target.module_identifier().to_string();
+                let current = resolve::installed_target(&vault, &module)
+                    .map_or_else(|_| String::new(), |id| id.version().to_string());
+                let enabled =
+                    vault.modules.get(&module).is_some_and(|entry| entry.enabled.is_some());
+
+                ModuleUpdate { id: module, current, target: target.version().to_string(), enabled }
+            })
+            .collect())
+    }
+
+    pub fn update_all(&self, catalog: &Catalog) -> Result<Vec<ModuleUpdate>> {
+        let updates = self.updates(catalog)?;
+
+        for update in &updates {
+            let id = StoreIdentifier::new(&update.id, &update.target)?;
+            if !vault::load(&self.paths.vault_path)?
+                .get_version(&id)
+                .is_some_and(|version| version.installed)
+            {
+                self.install_entry(catalog, &id)?;
+            }
+            if update.enabled {
+                super::enable(&self.paths, &id)?;
+            }
+        }
+
+        Ok(updates)
+    }
+
+    pub fn enable(&self, request: &str) -> Result<()> {
+        let vault = vault::load(&self.paths.vault_path)?;
+        let plan = resolve::enable_plan(&vault, request)?;
+
+        for id in plan {
+            super::enable(&self.paths, &id)?;
+        }
+
+        Ok(())
+    }
+
+    pub fn disable_plan(&self, request: &str) -> Result<Vec<String>> {
+        let vault = vault::load(&self.paths.vault_path)?;
+        let target = request.split_once('@').map_or(request, |(module, _)| module);
+        Ok(resolve::disable_plan(&vault, target).dependants)
+    }
+
+    pub fn disable(&self, request: &str, cascade: bool) -> Result<DisableOutcome> {
+        let vault = vault::load(&self.paths.vault_path)?;
+        let target = request.split_once('@').map_or(request, |(module, _)| module);
+        let plan = resolve::disable_plan(&vault, target);
+
+        if !plan.dependants.is_empty() && !cascade {
+            return Ok(DisableOutcome::ConfirmationRequired { dependants: plan.dependants });
+        }
+
+        for module in plan.dependants {
+            super::disable(&self.paths, &module)?;
+        }
+        super::disable(&self.paths, target)?;
+
+        Ok(DisableOutcome::Disabled)
+    }
+
+    fn install_entry(&self, catalog: &Catalog, id: &StoreIdentifier) -> Result<()> {
+        catalog.ensure_allowed(id)?;
+
+        let mut store = catalog
+            .version(id)
+            .cloned()
+            .ok_or_else(|| anyhow!("module '{id}' has no catalog entry for this Spotify build"))?;
+        store.installed = false;
+
+        let existed = vault::load(&self.paths.vault_path)?.get_version(id).is_some();
+        super::upsert_version(&self.paths, id, store)?;
+
+        match super::install(&self.paths, id) {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                if !existed && let Err(cleanup) = super::forget(&self.paths, id) {
+                    tracing::warn!(error = %cleanup, "failed to roll back catalog entry for {id}");
+                }
+                Err(error)
+            }
+        }
+    }
+}
+
+impl std::fmt::Debug for ModuleService {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ModuleService").field("paths", &self.paths).finish()
+    }
+}

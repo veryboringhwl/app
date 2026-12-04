@@ -1,5 +1,4 @@
 use serde::Deserialize;
-use sha2::{Digest, Sha256};
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct ReleaseAsset {
@@ -84,9 +83,7 @@ pub fn binary_name() -> &'static str {
 
 pub fn compute_sha256(path: &std::path::Path) -> std::io::Result<String> {
     let bytes = std::fs::read(path)?;
-    let mut hasher = Sha256::new();
-    hasher.update(&bytes);
-    Ok(hex::encode(hasher.finalize()))
+    Ok(crate::util::sha256_hex(&bytes))
 }
 
 pub fn verify_checksum(path: &std::path::Path, expected: &str) -> Result<(), ChecksumError> {

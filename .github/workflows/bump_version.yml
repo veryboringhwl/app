@@ -57,3 +57,4 @@ jobs:
               ...context.repo, workflow_id: 'release.yml', ref: 'main',
               inputs: { tag: process.env.VERSION }
             });
+

@@ -38,3 +38,4 @@ jobs:
         with:
           name: installer-linux-${{ inputs.arch }}
           path: build/linux/dist/*
+

@@ -22,6 +22,27 @@ jobs:
       - name: Add Rust target
         run: rustup target add ${{ inputs.arch == 'x86_64' && 'x86_64-pc-windows-msvc' || 'aarch64-pc-windows-msvc' }}
 
+      - name: Install Inno Setup 7
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+
+          winget install `
+            --id JRSoftware.InnoSetup.7 `
+            --exact `
+            --source winget `
+            --scope machine `
+            --silent `
+            --accept-package-agreements `
+            --accept-source-agreements `
+            --disable-interactivity
+
+          $alreadySatisfied = 0, -1978335189, -1978334963, -1978334962
+          if ($LASTEXITCODE -notin $alreadySatisfied)
+          {
+            throw ("winget failed to install Inno Setup 7 (exit code {0})" -f $LASTEXITCODE)
+          }
+
       - name: Build
         shell: pwsh
         working-directory: build/windows
@@ -39,3 +60,4 @@ jobs:
         with:
           name: installer-windows-${{ inputs.arch }}
           path: build/windows/dist/*
+

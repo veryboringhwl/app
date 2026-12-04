@@ -54,7 +54,7 @@ on createLaunchAgent(plistPath, agentName, daemonBinPath)
 	do shell script "plutil -insert Label -string " & quoted form of agentName & " " & quoted form of plistPath
 	do shell script "plutil -insert ProgramArguments -array -string " & quoted form of daemonBinPath & " " & quoted form of plistPath
 	do shell script "plutil -insert RunAtLoad -bool true " & quoted form of plistPath
-	do shell script "plutil -insert KeepAlive -bool true " & quoted form of plistPath
+	do shell script "plutil -insert KeepAlive -xml '<dict><key>SuccessfulExit</key><false/></dict>' " & quoted form of plistPath
 end createLaunchAgent
 
 on setupEnvironment(binFolder, binPath, daemonBinPath, launchAgentName)
@@ -72,6 +72,13 @@ on setupEnvironment(binFolder, binPath, daemonBinPath, launchAgentName)
 		createLaunchAgent(plistPath, launchAgentName, daemonBinPath)
 		do shell script "launchctl load -w " & quoted form of plistPath
 		do shell script quoted form of binPath & " init"
+		do shell script quoted form of binPath & " sync"
+
+		set installRecommended to button returned of (display dialog "Install Marketplace and Standard Library? (Recommended)" buttons {"Skip", "Install"} default button "Install" with icon note)
+		if installRecommended is "Install" then
+			do shell script quoted form of binPath & " install-recommended"
+		end if
+
 		do shell script quoted form of binPath & " apply"
 	end if
 end setupEnvironment

@@ -11,6 +11,9 @@ pub(crate) fn run(ctx: &AppContext) -> Result<()> {
         offline_bnk_dir: Some(ctx.offline_bnk_dir.clone()),
     };
     cfg.save(&ctx.config_file)?;
+    if let Err(error) = crate::platform::register_url_scheme() {
+        tracing::warn!(%error, "failed to register spicetify:// handler");
+    }
 
     for folder in ["hooks", "modules", "store"] {
         if let Err(e) = std::fs::remove_dir_all(ctx.config_root.join(folder))
@@ -21,7 +24,7 @@ pub(crate) fn run(ctx: &AppContext) -> Result<()> {
     }
 
     let paths = ModulePaths::from_config_root(&ctx.config_root);
-    module::initialize(&paths)?;
+    module::reset_vault(&paths)?;
 
     tracing::info!("{}", fl!("initialised-spicetify"));
     Ok(())

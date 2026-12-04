@@ -1,4 +1,5 @@
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -42,7 +43,9 @@ impl Config {
         }
         let serialized = toml::to_string_pretty(self)
             .map_err(|e| anyhow::anyhow!("failed to serialize config: {e}"))?;
-        fs::write(path, serialized)?;
+        let mut file = atomic_write_file::AtomicWriteFile::open(path)?;
+        file.write_all(serialized.as_bytes())?;
+        file.commit()?;
         Ok(())
     }
 

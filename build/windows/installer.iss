@@ -71,6 +71,7 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
 Name: "addtopath"; Description: "Add to PATH (requires shell restart)"; GroupDescription: "Additional tasks:"; Flags: checkedonce
+Name: "recommended"; Description: "Install Marketplace and Standard Library (recommended)"; GroupDescription: "Modules:"; Flags: checkedonce
 
 [Files]
 Source: "bin\spicetify.exe"; DestDir: "{app}\bin"; Flags: ignoreversion
@@ -88,6 +89,8 @@ Name: "{autoprograms}\Spicetify"; Filename: "{app}\bin\spicetify.exe"; WorkingDi
 
 [Run]
 Filename: "{app}\bin\spicetify.exe"; Parameters: "init --yes"; WorkingDir: "{app}"; Flags: runhidden; StatusMsg: "Initializing Spicetify..."; Check: IsFreshInstall and not IsUpdating
+Filename: "{app}\bin\spicetify.exe"; Parameters: "sync"; WorkingDir: "{app}"; Flags: runhidden; StatusMsg: "Downloading hooks..."; Check: IsFreshInstall and not IsUpdating
+Filename: "{app}\bin\spicetify.exe"; Parameters: "install-recommended"; WorkingDir: "{app}"; Flags: runhidden; StatusMsg: "Installing recommended modules..."; Check: IsFreshInstall and not IsUpdating and WizardIsTaskSelected('recommended')
 Filename: "{app}\bin\spicetify.exe"; Parameters: "apply"; WorkingDir: "{app}"; Flags: runhidden; StatusMsg: "Applying Spicetify..."; Check: IsFreshInstall and not IsUpdating
 Filename: "{app}\bin\spicetify.exe"; Description: "Launch Spicetify"; Flags: nowait postinstall shellexec; WorkingDir: "{app}"; Check: not IsUpdating
 

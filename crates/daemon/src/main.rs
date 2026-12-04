@@ -2,7 +2,7 @@
 
 use i18n_embed_fl as _;
 
-pub mod error;
+pub mod auto_apply;
 pub mod health;
 pub mod proxy;
 pub mod routes;
@@ -10,6 +10,11 @@ pub mod server;
 pub mod watcher;
 
 fn main() {
+    if std::env::args().any(|arg| arg == "--version" || arg == "-V") {
+        println!("{}", spicetify::VERSION);
+        return;
+    }
+
     spicetify::locale::localize();
 
     let config_root = spicetify::platform::default_spicetify_config_dir();

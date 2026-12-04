@@ -41,3 +41,4 @@ jobs:
         with:
           name: installer-macos-${{ inputs.arch }}
           path: build/macos/dist/*
+

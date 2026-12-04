@@ -10,6 +10,7 @@ pub(crate) fn run(ctx: &AppContext) -> Result<()> {
     }
 
     crate::daemon::shutdown_daemon();
+    crate::platform::unregister_url_scheme();
 
     if let Err(e) = super::daemon::uninstall() {
         tracing::warn!(error = %e, "failed to uninstall daemon auto-start");

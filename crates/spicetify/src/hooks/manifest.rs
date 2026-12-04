@@ -9,6 +9,7 @@ pub struct HookSet {
     pub hooks_version: String,
     pub spotify_version_req: String,
     pub download_url: String,
+    pub checksum_url: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -174,9 +175,16 @@ fn parse_release_entry(release: &GitHubRelease) -> Option<HookSet> {
         return None;
     };
 
+    let checksum_url = release
+        .assets
+        .iter()
+        .find(|candidate| candidate.name == "hooks.tar.zst.sha256")
+        .map(|candidate| candidate.browser_download_url.clone());
+
     Some(HookSet {
         hooks_version: hooks_version.to_string(),
         spotify_version_req,
         download_url: asset.browser_download_url.clone(),
+        checksum_url,
     })
 }

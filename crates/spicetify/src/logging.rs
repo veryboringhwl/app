@@ -1,8 +1,10 @@
 use std::fmt;
+use std::sync::OnceLock;
 
 use anyhow::Result;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use tracing::Level;
+use tracing_appender::non_blocking::WorkerGuard;
 use tracing_subscriber::EnvFilter;
 use tracing_subscriber::layer::Layer;
 use tracing_subscriber::prelude::*;
@@ -48,19 +50,22 @@ pub fn init_for_tui(tx: TuiEventSender) -> Result<()> {
 }
 
 pub fn init_for_file(path: &std::path::Path) -> Result<()> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let file = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)
-        .map_err(|e| anyhow::anyhow!("failed to open log file {}: {e}", path.display()))?;
+    static LOG_GUARD: OnceLock<WorkerGuard> = OnceLock::new();
+
+    let parent = path
+        .parent()
+        .ok_or_else(|| anyhow::anyhow!("log path {} has no parent", path.display()))?;
+    std::fs::create_dir_all(parent)?;
+
+    let appender = tracing_appender::rolling::daily(parent, "daemon.log");
+    let (writer, guard) = tracing_appender::non_blocking(appender);
+    drop(LOG_GUARD.set(guard));
+
     tracing_subscriber::fmt()
         .with_env_filter(default_filter())
         .with_target(true)
         .with_ansi(false)
-        .with_writer(std::sync::Mutex::new(file))
+        .with_writer(writer)
         .try_init()
         .map_err(|e| anyhow::anyhow!("{e}"))?;
     Ok(())

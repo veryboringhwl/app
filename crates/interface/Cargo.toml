@@ -1,0 +1,36 @@
+[package]
+name = "interface"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+name = "interface"
+path = "src/lib.rs"
+
+[[bin]]
+name = "spicetify"
+path = "src/main.rs"
+
+[package.metadata.winresource]
+FileDescription = "Spicetify"
+ProductName = "Spicetify"
+
+[dependencies]
+spicetify = { path = "../spicetify" }
+anyhow = { workspace = true }
+clap = { workspace = true, features = ["derive"] }
+crossterm = { workspace = true }
+i18n-embed-fl = { workspace = true }
+ratatui = { workspace = true }
+tokio = { workspace = true }
+tokio-stream = { workspace = true }
+tracing = { workspace = true }
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"

@@ -1,8 +1,10 @@
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
+
+pub const CLIENT_HEADER: &str = "x-spicetify-client";
 
 pub mod manager;
 pub mod process;
@@ -43,13 +45,35 @@ pub fn health_check() -> Option<HealthInfo> {
     resp.json().ok()
 }
 
+const SHUTDOWN_WAIT: Duration = Duration::from_secs(3);
+const SHUTDOWN_POLL: Duration = Duration::from_millis(50);
+
 pub fn shutdown_daemon() {
     tracing::info!("Shutting down daemon");
     let client = crate::http::daemon_local_client();
-    if let Err(e) = client.post(format!("http://{BIND_ADDR}/shutdown")).send() {
+    let request = client.post(format!("http://{BIND_ADDR}/shutdown")).header(CLIENT_HEADER, "cli");
+    if let Err(e) = request.send() {
         tracing::warn!(error = %e, "failed to send shutdown request to daemon");
     }
+
+    if wait_for_daemon_exit(SHUTDOWN_WAIT) {
+        tracing::info!("daemon stopped");
+        return;
+    }
+
+    tracing::warn!("daemon did not stop within {}s; forcing", SHUTDOWN_WAIT.as_secs());
     force_kill_daemon();
+}
+
+fn wait_for_daemon_exit(timeout: Duration) -> bool {
+    let deadline = Instant::now() + timeout;
+    while is_daemon_running() {
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(SHUTDOWN_POLL);
+    }
+    true
 }
 
 fn force_kill_daemon() {

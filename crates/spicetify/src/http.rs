@@ -15,6 +15,18 @@ pub fn client(timeout_secs: u64) -> Result<reqwest::Client> {
         .context("failed to build HTTP client")
 }
 
+pub fn blocking_client_for(
+    host: &str,
+    addr: std::net::SocketAddr,
+) -> Result<reqwest::blocking::Client> {
+    reqwest::blocking::Client::builder()
+        .user_agent(UA)
+        .timeout(Duration::from_secs(30))
+        .resolve(host, addr)
+        .build()
+        .context("failed to build pinned blocking HTTP client")
+}
+
 pub fn blocking_client(timeout_secs: u64) -> Result<reqwest::blocking::Client> {
     reqwest::blocking::Client::builder()
         .user_agent(UA)
@@ -48,12 +60,12 @@ pub fn daemon_local_client() -> reqwest::blocking::Client {
         .expect("failed to build daemon local blocking client")
 }
 
-pub fn proxy_client() -> Result<reqwest::Client> {
+pub fn proxy_client_for(host: &str, addr: std::net::SocketAddr) -> Result<reqwest::Client> {
     reqwest::Client::builder()
         .user_agent(UA)
         .timeout(Duration::from_secs(30))
         .redirect(reqwest::redirect::Policy::none())
-        .cookie_store(true)
+        .resolve(host, addr)
         .build()
-        .context("failed to build proxy HTTP client")
+        .context("failed to build pinned proxy client")
 }

@@ -2,6 +2,14 @@
 set -eu
 
 main() {
+	recommended=1
+	for arg in "$@"; do
+		case "$arg" in
+			--no-recommended) recommended=0 ;;
+			*) echo "Error: unknown option $arg" >&2; exit 1 ;;
+		esac
+	done
+
 	if ! command -v curl >/dev/null 2>&1; then
 		echo "Error: curl is required to install Spicetify" >&2
 		exit 1
@@ -33,10 +41,48 @@ main() {
 	echo ""
 	echo "Initializing Spicetify..."
 	"${bin_dir}/spicetify" init --yes
+
+	echo "Downloading hooks..."
+	"${bin_dir}/spicetify" sync
+
+	if [ "$recommended" -eq 1 ] && [ -t 0 ]; then
+		printf "Install Marketplace and Standard Library? [Y/n] "
+		read answer || answer=""
+		case "$answer" in
+			n|N|no|NO) recommended=0 ;;
+		esac
+	fi
+
+	if [ "$recommended" -eq 1 ]; then
+		echo "Installing recommended modules..."
+		"${bin_dir}/spicetify" install-recommended
+	fi
+
 	"${bin_dir}/spicetify" apply
 
 	echo ""
 	echo "Done. Run 'spicetify' to get started"
+}
+
+verify_checksum() {
+	file=$1
+	uri=$2
+	checksum_file="${file}.sha256"
+	if ! curl --fail --location --silent --show-error --output "$checksum_file" "${uri}.sha256"; then
+		echo "Missing checksum for ${uri}" >&2
+		return 1
+	fi
+	expected=$(awk 'NR == 1 { print $1 }' "$checksum_file")
+	if command -v sha256sum >/dev/null 2>&1; then
+		actual=$(sha256sum "$file" | awk '{ print $1 }')
+	else
+		actual=$(shasum -a 256 "$file" | awk '{ print $1 }')
+	fi
+	if [ "$expected" != "$actual" ]; then
+		echo "Checksum mismatch for ${file}: expected ${expected}, got ${actual}" >&2
+		return 1
+	fi
+	rm -f "$checksum_file"
 }
 
 install_macos() {
@@ -47,6 +93,7 @@ install_macos() {
 
 	temp=$(mktemp -d)
 	curl --fail --location --progress-bar --output "${temp}/${archive}" "$uri"
+	verify_checksum "${temp}/${archive}" "$uri" || exit 1
 
 	hdiutil attach -quiet "${temp}/${archive}" -mountpoint "${temp}/mount"
 	cleanup() {
@@ -73,7 +120,7 @@ install_linux() {
 	icon_dir="$HOME/.local/share/icons"
 	mkdir -p "$bin_dir" "$icon_dir"
 
-	archive="spicetify-${version}-${arch}-linux.tar.zst"
+	archive="spicetify-${version}-linux-${arch}.tar.zst"
 	uri="https://github.com/veryboringhwl/app/releases/download/v${version}/${archive}"
 
 	echo "Downloading Spicetify ${version}..."
@@ -81,6 +128,7 @@ install_linux() {
 	temp=$(mktemp -d)
 	trap 'rm -rf "$temp"' EXIT
 	curl --fail --location --progress-bar --output "${temp}/${archive}" "$uri"
+	verify_checksum "${temp}/${archive}" "$uri" || exit 1
 
 	if ! tar --zstd -xf "${temp}/${archive}" -C "$bin_dir" 2>/dev/null; then
 		if command -v zstd >/dev/null 2>&1; then

@@ -12,12 +12,8 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v7
-      - name: Install nightly toolchain
-        run: |
-          rustup toolchain install nightly
-          rustup component add rustfmt --toolchain nightly
       - name: Check formatting
-        run: cargo +nightly fmt --check
+        run: cargo fmt --check
 
   shear:
     runs-on: ubuntu-latest
@@ -25,13 +21,10 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v7
-      - name: Install nightly toolchain
-        run: |
-          rustup toolchain install nightly
       - name: Install cargo-shear
-        run: cargo +nightly install cargo-shear
+        run: cargo install cargo-shear
       - name: Check unused dependencies
-        run: cargo +nightly shear --deny-warnings
+        run: cargo shear --deny-warnings
 
   clippy:
     name: clippy (${{ matrix.os }})
@@ -44,14 +37,12 @@ jobs:
         os: [ubuntu-latest, windows-latest, macos-latest]
     steps:
       - uses: actions/checkout@v7
-      - name: Install nightly toolchain
-        shell: bash
-        run: |
-          rustup toolchain install nightly
-          rustup component add clippy --toolchain nightly
       - name: Clippy
         shell: bash
-        run: cargo +nightly clippy --release --all-targets -- --deny warnings
+        run: cargo clippy --release --all-targets -- --deny warnings
+      - name: Test
+        shell: bash
+        run: cargo test --workspace --all-targets
 
   analyze:
     name: Analyze (${{ matrix.language }})
@@ -79,3 +70,4 @@ jobs:
         uses: github/codeql-action/analyze@v4
         with:
           category: "/language:${{matrix.language}}"
+

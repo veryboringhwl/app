@@ -54,7 +54,16 @@ Remove-Item -LiteralPath "dist\portable" -Recurse -Force
 
 $arch = $outputArch
 
-# Windows runner 2025 default doesnt have iscc in PATH
-# but it is installed
-$innoSetupPath = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+# GitHub-hosted Windows runners ship Inno Setup 6, so the workflow installs 7.
+# winget always places it in the 64-bit Program Files directory.
+$innoSetupPath = 'C:\Program Files\Inno Setup 7\ISCC.exe'
+if (-not (Test-Path -LiteralPath $innoSetupPath -PathType Leaf))
+{
+  throw "ISCC.exe not found at $innoSetupPath. Install Inno Setup 7 with: winget install --id JRSoftware.InnoSetup.7 --exact --source winget --scope machine"
+}
+
 & $innoSetupPath /DAppVersion=$version /DArch=$arch /DOutputArch=$outputArch .\installer.iss
+if ($LASTEXITCODE -ne 0)
+{
+  throw "Inno Setup failed with exit code $LASTEXITCODE"
+}

@@ -28,6 +28,8 @@ pub(crate) fn portable_config_dir() -> Option<PathBuf> {
     None
 }
 
-// URL schemes are declared in the app bundle's Info.plist
-// (CFBundleURLTypes); there is nothing to register at runtime.
-pub(crate) fn register_url_scheme() {}
+pub(crate) fn register_url_scheme() -> crate::error::Result<()> {
+    Ok(())
+}
+
+pub(crate) fn unregister_url_scheme() {}

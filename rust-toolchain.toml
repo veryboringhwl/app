@@ -1,5 +1,3 @@
 [toolchain]
-# needed for junctions on windows
-# and also for nightly fmt
-channel = "nightly-2026-07-30"
+channel = "1.100.1"
 components = ["rustfmt", "clippy"]

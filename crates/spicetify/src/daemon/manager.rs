@@ -64,6 +64,16 @@ impl DaemonManager {
         }
     }
 
+    pub fn restart(self) -> Result<(), DaemonManagerError> {
+        if self.is_installed() {
+            self.uninstall();
+            self.install()
+        } else {
+            super::process::spawn()?;
+            Ok(())
+        }
+    }
+
     pub fn uninstall(self) {
         match self {
             #[cfg(windows)]
@@ -124,9 +134,6 @@ impl WindowsDaemonManager {
         key.set_string("Spicetify Daemon", format!("\"{}\"", daemon_exe.display()))
             .map_err(registry_err)?;
 
-        tracing::info!("registering spicetify:// URL scheme");
-        crate::platform::register_url_scheme();
-
         tracing::info!("spawning daemon process");
         super::process::spawn()?;
         Ok(())
@@ -142,11 +149,6 @@ impl WindowsDaemonManager {
             && let Err(e) = key.remove_value("Spicetify Daemon")
         {
             tracing::warn!(error = %e, "failed to delete Run registry value");
-        }
-
-        tracing::info!("removing spicetify:// URL scheme registration");
-        if let Err(e) = CURRENT_USER.remove_tree(r"Software\Classes\spicetify") {
-            tracing::warn!(error = %e, "failed to delete spicetify:// URL scheme registration");
         }
     }
 
@@ -191,7 +193,10 @@ impl MacosDaemonManager {
     <key>RunAtLoad</key>
     <true/>
     <key>KeepAlive</key>
-    <true/>
+    <dict>
+        <key>SuccessfulExit</key>
+        <false/>
+    </dict>
 </dict>
 </plist>"#,
             xml_escape(&daemon_exe.display().to_string())

@@ -1,62 +1,231 @@
+use std::ffi::{OsStr, OsString};
 use std::process::{Command, Stdio};
+
+use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
 use crate::context::AppContext;
 use crate::error::Result;
 
 pub(crate) fn process_running(name: &str) -> bool {
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    {
-        Command::new("pgrep")
-            .args(["-x", name])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .is_ok_and(|s| s.success())
+    let Ok(mut system) = System::new() else {
+        tracing::warn!("failed to initialize process list");
+        return false;
+    };
+    let refreshed = system.refresh_processes(ProcessesToUpdate::All, true);
+    tracing::trace!(refreshed, "refreshed process list");
+    system.processes().values().any(|process| process_name_matches(process.name(), name))
+}
+
+pub fn spotify_updater_running() -> bool {
+    !updater_pids().is_empty() || crate::platform::spotify_update_active()
+}
+
+fn updater_pids() -> Vec<sysinfo::Pid> {
+    let Ok(mut system) = System::new() else {
+        tracing::warn!("failed to initialize process list");
+        return Vec::new();
+    };
+    let refreshed = system.refresh_processes_specifics(
+        ProcessesToUpdate::All,
+        true,
+        ProcessRefreshKind::nothing(),
+    );
+    tracing::trace!(refreshed, "refreshed process list");
+
+    let candidates: Vec<sysinfo::Pid> = system
+        .processes()
+        .values()
+        .filter(|process| plausible_updater_name(process.name()))
+        .map(sysinfo::Process::pid)
+        .collect();
+
+    if candidates.is_empty() {
+        return Vec::new();
     }
-    #[cfg(windows)]
-    {
-        Command::new("tasklist")
-            .args(["/FI", &format!("ImageName eq {name}"), "/NH"])
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .output()
-            .is_ok_and(|o| {
-                !o.stdout.is_empty()
-                    && !o
-                        .stdout
-                        .windows(b"No tasks are running".len())
-                        .any(|w| w == b"No tasks are running")
+
+    let refreshed = system.refresh_processes_specifics(
+        ProcessesToUpdate::Some(&candidates),
+        false,
+        ProcessRefreshKind::nothing().with_cmd(UpdateKind::Always),
+    );
+    tracing::trace!(refreshed, "refreshed updater command lines");
+
+    candidates
+        .into_iter()
+        .filter(|pid| system.process(*pid).is_some_and(is_spotify_updater))
+        .collect()
+}
+
+fn plausible_updater_name(name: &OsStr) -> bool {
+    let name = name.to_string_lossy().to_ascii_lowercase();
+    name.starts_with("sp_relauncher")
+        || name.contains("spotify")
+        || name.contains("setup")
+        || name.contains("install")
+        || name.contains("launcher")
+}
+
+fn is_spotify_updater(process: &sysinfo::Process) -> bool {
+    #[cfg(target_os = "macos")]
+    if process.name().to_string_lossy().to_ascii_lowercase().starts_with("sp_relauncher") {
+        return true;
+    }
+
+    let Some(exe) = process.exe() else {
+        return false;
+    };
+    let Some(identity) = crate::platform::binary_identity(exe) else {
+        return false;
+    };
+    is_installer_identity(&identity, process.cmd())
+}
+
+fn is_installer_identity(identity: &crate::platform::BinaryIdentity, args: &[OsString]) -> bool {
+    let original = identity.original_filename.as_deref().unwrap_or_default();
+    let description = identity
+        .file_description
+        .as_deref()
+        .unwrap_or_default()
+        .to_ascii_lowercase()
+        .replace(' ', "");
+    let product = identity.product_name.as_deref().unwrap_or_default();
+    let has =
+        |arg: &str| args.iter().any(|value| value.to_string_lossy().eq_ignore_ascii_case(arg));
+    let update_task = has("--update-task");
+    let update_complete = has("/UPDATECOMPLETE") || has("/INSTALLCOMPLETE");
+
+    original.eq_ignore_ascii_case("installer_stub.exe")
+        || original.eq_ignore_ascii_case("SpotifyInstaller.exe")
+        || description.contains("spotifyinstaller")
+        || (original.eq_ignore_ascii_case("SpotifyLauncher.exe") && update_task)
+        || (product.eq_ignore_ascii_case("Spotify") && (update_task || update_complete))
+}
+
+#[cfg(windows)]
+#[allow(unsafe_code)]
+pub fn wait_for_spotify_updater() {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{
+        INFINITE, OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject,
+    };
+
+    loop {
+        let pids = updater_pids();
+        if pids.is_empty() {
+            if crate::platform::spotify_update_active() {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                continue;
+            }
+            return;
+        }
+
+        let mut opened = false;
+        for pid in pids {
+            let Ok(handle) = (unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, pid.as_u32()) })
+            else {
+                continue;
+            };
+            opened = true;
+            let event = unsafe { WaitForSingleObject(handle, INFINITE) };
+            tracing::trace!(?event, "Spotify updater exited");
+            if let Err(error) = unsafe { CloseHandle(handle) } {
+                tracing::debug!(%error, "failed to close updater process handle");
+            }
+        }
+
+        if !opened {
+            while crate::platform::spotify_update_active() {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            return;
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+pub fn wait_for_spotify_updater() {
+    loop {
+        let pids = updater_pids();
+        if pids.is_empty() {
+            return;
+        }
+
+        let kqueue = unsafe { libc::kqueue() };
+        if kqueue < 0 {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            continue;
+        }
+
+        let changes: Vec<libc::kevent> = pids
+            .iter()
+            .map(|pid| libc::kevent {
+                ident: pid.as_u32() as usize,
+                filter: libc::EVFILT_PROC,
+                flags: libc::EV_ADD | libc::EV_ONESHOT,
+                fflags: libc::NOTE_EXIT,
+                data: 0,
+                udata: std::ptr::null_mut(),
             })
+            .collect();
+        let mut event: libc::kevent = unsafe { std::mem::zeroed() };
+        let count = unsafe {
+            libc::kevent(
+                kqueue,
+                changes.as_ptr(),
+                changes.len() as libc::c_int,
+                std::ptr::from_mut(&mut event),
+                1,
+                std::ptr::null(),
+            )
+        };
+        unsafe { libc::close(kqueue) };
+
+        if count <= 0 {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub fn wait_for_spotify_updater() {}
+
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+pub fn wait_for_spotify_updater() {
+    while spotify_updater_running() {
+        std::thread::sleep(std::time::Duration::from_millis(100));
     }
 }
 
 pub(crate) fn kill_image(name: &str) {
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    {
-        match Command::new("pkill")
-            .args(["-x", name])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-        {
-            Ok(s) if s.success() => {}
-            Ok(s) => tracing::warn!(%name, %s, "pkill exited with non-zero status"),
-            Err(e) => tracing::warn!(%name, error = %e, "failed to run pkill"),
+    let Ok(mut system) = System::new() else {
+        tracing::warn!("failed to initialize process list");
+        return;
+    };
+    let refreshed = system.refresh_processes(ProcessesToUpdate::All, true);
+    tracing::trace!(refreshed, "refreshed process list");
+
+    let mut found = false;
+    for process in system.processes().values() {
+        if !process_name_matches(process.name(), name) {
+            continue;
+        }
+        found = true;
+        if !process.kill() {
+            tracing::warn!(%name, pid = process.pid().as_u32(), "failed to kill process");
         }
     }
-    #[cfg(windows)]
-    {
-        match Command::new("taskkill")
-            .args(["/F", "/IM", name])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-        {
-            Ok(s) if s.success() => {}
-            Ok(s) => tracing::warn!(%name, %s, "taskkill exited with non-zero status"),
-            Err(e) => tracing::warn!(%name, error = %e, "failed to run taskkill"),
-        }
+
+    if !found {
+        tracing::debug!(%name, "no matching process to kill");
     }
+}
+
+fn process_name_matches(actual: &OsStr, expected: &str) -> bool {
+    let actual = actual.to_string_lossy();
+    let actual = actual.strip_suffix(".exe").unwrap_or(&actual);
+    let expected = expected.strip_suffix(".exe").unwrap_or(expected);
+    actual.eq_ignore_ascii_case(expected)
 }
 
 pub fn spawn_detached(ctx: &AppContext) -> Result<()> {
@@ -90,31 +259,33 @@ fn spawn_macos(_ctx: &AppContext) -> Result<()> {
 
 #[cfg(windows)]
 fn spawn_windows(ctx: &AppContext) -> Result<()> {
-    use std::path::PathBuf;
+    use std::os::windows::process::CommandExt;
 
-    use directories::BaseDirs;
-    let local_appdata =
-        BaseDirs::new().map_or_else(PathBuf::new, |d| d.data_local_dir().to_path_buf());
-    let appx_exe = local_appdata.join("Microsoft").join("WindowsApps").join("Spotify.exe");
+    use windows::Win32::System::Threading::{
+        CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, DETACHED_PROCESS,
+    };
 
-    if appx_exe.is_file() {
-        let dest_apps = ctx.dest_apps_path();
-        let ps_cmd =
-            format!("& \"{}\" --app-directory=\"{}\"", appx_exe.display(), dest_apps.display());
-
-        let child = Command::new("powershell.exe")
-            .args(["-NoProfile", "-NonInteractive", "-Command", &ps_cmd])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|e| anyhow::anyhow!("failed to launch AppX Spotify: {e}"))?;
-        std::mem::forget(child);
-        tracing::info!("Spotify (AppX) launched via powershell.exe");
-        Ok(())
-    } else {
-        spawn_binary(ctx)
+    if !ctx.mirror {
+        return spawn_binary(ctx);
     }
+
+    let exe = &ctx.spotify_exec;
+    if !exe.is_file() {
+        return Err(anyhow::anyhow!("Spotify executable not found at {}", exe.display()));
+    }
+
+    let dest_apps = ctx.dest_apps_path();
+    let child = Command::new(exe)
+        .arg(format!("--app-directory={}", dest_apps.display()))
+        .creation_flags((CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP | DETACHED_PROCESS).0)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| anyhow::anyhow!("failed to launch AppX Spotify: {e}"))?;
+    std::mem::forget(child);
+    tracing::info!(path = %exe.display(), "Spotify (AppX) launched");
+    Ok(())
 }
 
 #[cfg(target_os = "linux")]
@@ -153,7 +324,7 @@ fn spawn_binary(ctx: &AppContext) -> Result<()> {
     use std::os::windows::process::CommandExt;
 
     use windows::Win32::System::Threading::{
-        CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, DETACHED_PROCESS
+        CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, DETACHED_PROCESS,
     };
 
     let exe = &ctx.spotify_exec;

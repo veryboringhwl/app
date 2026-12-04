@@ -9,17 +9,17 @@ Spicetify v3 monorepo — a customization framework for the Spotify desktop clie
 Download the latest installer from [releases](https://github.com/veryboringhwl/app/releases) (`installer-<version>-windows-x64.exe`) and run it.
 
 ```sh
-spicetify apply
 spicetify sync
+spicetify apply
 ```
 
 Then extract and run these commands in powershell:
 
 ```sh
 cd modules
-deno task fetch
-deno task build
-deno task enable
+bun run fetch --spotify 1.3.12
+bun run build
+bun run enable
 ```
 
 ## Building from Source
@@ -27,8 +27,8 @@ deno task enable
 ### Prerequisites
 
 - [Rust](https://www.rust-lang.org/tools/install)
-- [Deno](https://deno.com/)
-- Spotify desktop client `1.2.86` or newer
+- [Bun](https://bun.sh/)
+- Spotify desktop client `1.3.12` or newer
 
 ### 1. App
 
@@ -41,7 +41,8 @@ Copy the binary to your Spicetify bin directory:
 | Platform      | Path                                         |
 | ------------- | -------------------------------------------- |
 | Windows       | `%LOCALAPPDATA%\Spicetify\bin\spicetify.exe` |
-| macOS / Linux | `~/.config/spicetify/bin/spicetify`          |
+| macOS         | `~/Library/Application Support/spicetify/bin/spicetify` |
+| Linux         | `~/.config/spicetify/bin/spicetify`          |
 
 ### 2. Initialize
 
@@ -54,7 +55,7 @@ spicetify init
 Windows only
 
 ```sh
-cd hooks && deno task test
+cd hooks && bun run install
 ```
 
 Output is written to your Spicetify config directory under `hooks/`.
@@ -63,13 +64,31 @@ Output is written to your Spicetify config directory under `hooks/`.
 
 ```sh
 cd modules
-deno task fetch
-deno task build
-deno task enable
+bun run fetch --spotify 1.3.12
+bun run build
+bun run enable
 ```
 
-To install a module directly from a prebuilt artifact without building from source:
+To install a module from a local directory, use `spicetify pkg install <name>@<version> <path>` then `spicetify pkg enable <name>@<version>`. Remote catalog installs use the same two actions; there are no separate fast paths.
 
+## Daemon development
+
+The Windows loader locks a running executable, so the daemon cannot be replaced in place. Do not overwrite the installed binary during development. Stop the auto-start service once:
+
+```sh
+spicetify daemon uninstall
 ```
-spicetify:0:fast-enable?id=marketplace@0.0.1&artifacts=https%3A%2F%2Fgithub.com%2FDelusoire%2Fbespoke-modules%2Freleases%2Fdownload%2F2024-08-29%2FDelusoire.marketplace%400.1.3%2Bcm-1020040-ly32efah.zip
+
+Run the supervisor:
+
+```sh
+bun app/scripts/dev-daemon.mjs
 ```
+
+It builds into `app/target/dev`, runs that binary, and on source changes stops the child, rebuilds, and starts it again. `spicetify daemon stop` is called first so the installed service does not hold port 7967. Reinstall auto-start when finished:
+
+```sh
+spicetify daemon install
+```
+
+

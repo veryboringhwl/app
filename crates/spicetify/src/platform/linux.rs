@@ -71,24 +71,41 @@ pub(crate) fn portable_config_dir() -> Option<PathBuf> {
     None
 }
 
-pub(crate) fn register_url_scheme() {
-    let Ok(exe) = std::env::current_exe() else {
-        return;
+pub(crate) fn register_url_scheme() -> crate::error::Result<()> {
+    use std::io::Write;
+
+    let Some(base_dirs) = directories::BaseDirs::new() else {
+        return Err(anyhow::anyhow!("could not determine home directory"));
     };
+    let applications = base_dirs.home_dir().join(".local/share/applications");
+    std::fs::create_dir_all(&applications)?;
+    let desktop = applications.join("spicetify-protocol.desktop");
+    let exe = std::env::current_exe()?;
+    let contents = format!(
+        "[Desktop Entry]\nName=Spicetify\nExec=\"{}\" link \
+         \"%u\"\nType=Application\nNoDisplay=true\nMimeType=x-scheme-handler/spicetify;\n",
+        exe.display()
+    );
+    let mut file = std::fs::File::create(&desktop)?;
+    file.write_all(contents.as_bytes())?;
+
+    if let Err(error) = std::process::Command::new("xdg-mime")
+        .args(["default", "spicetify-protocol.desktop", "x-scheme-handler/spicetify"])
+        .status()
+    {
+        tracing::warn!(%error, "failed to register spicetify:// with xdg-mime");
+    }
+    Ok(())
+}
+
+pub(crate) fn unregister_url_scheme() {
     let Some(base_dirs) = directories::BaseDirs::new() else {
         return;
     };
-    let apps_dir = base_dirs.home_dir().join(".local/share/applications");
-    if let Err(e) = std::fs::create_dir_all(&apps_dir) {
-        tracing::warn!(error = %e, "failed to create applications dir for URL scheme");
-        return;
-    }
-    let desktop = format!(
-        "[Desktop Entry]\nType=Application\nName=Spicetify Protocol Handler\nExec={} protocol \
-         %u\nStartupNotify=false\nMimeType=x-scheme-handler/spicetify;\nNoDisplay=true\n",
-        exe.display()
-    );
-    if let Err(e) = std::fs::write(apps_dir.join("spicetify-protocol.desktop"), desktop) {
-        tracing::warn!(error = %e, "failed to write desktop file for URL scheme");
+    let path = base_dirs.home_dir().join(".local/share/applications/spicetify-protocol.desktop");
+    match std::fs::remove_file(&path) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => tracing::warn!(error = %e, path = %path.display(), "failed to remove URL scheme"),
     }
 }
