@@ -9,11 +9,12 @@ use serde::{Deserialize, Serialize};
 use crate::error::Result;
 use crate::platform;
 
+/// Directories created inside the Spicetify data directory and linked into the
+/// unpacked Spotify client.
+pub(crate) const RUNTIME_DIRS: [&str; 3] = ["hooks", "modules", "store"];
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Config {
-    #[serde(default)]
-    pub mirror: bool,
-
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spotify_data_dir: Option<PathBuf>,
 
@@ -66,38 +67,32 @@ impl Config {
 #[derive(Debug, Clone)]
 pub struct AppContext {
     pub config_file: PathBuf,
-    pub config_root: PathBuf,
-    pub mirror: bool,
+    pub spicetify_dir: PathBuf,
     pub spotify_data_dir: PathBuf,
     pub spotify_exec: PathBuf,
     pub offline_bnk_dir: PathBuf,
 }
 
 impl AppContext {
-    pub fn from_config(config_root: PathBuf, cfg: &Config) -> Result<Self> {
+    pub fn from_config(spicetify_dir: PathBuf, cfg: &Config) -> Result<Self> {
         let exec_path = match &cfg.spotify_exec {
             Some(p) => platform::coerce_spotify_exec_path(p),
             None => platform::default_spotify_exec(),
         };
 
-        let data_dir = cfg.spotify_data_dir.clone().unwrap_or_else(|| {
-            exec_path.parent().map_or_else(platform::default_spotify_data_dir, Path::to_path_buf)
-        });
+        let data_dir = cfg
+            .spotify_data_dir
+            .clone()
+            .unwrap_or_else(|| platform::default_spotify_data_dir(&exec_path));
 
         let offline_bnk_dir =
             cfg.offline_bnk_dir.clone().unwrap_or_else(platform::default_offline_bnk_dir);
 
-        let config_file = config_root.join(Self::config_filename());
-        #[cfg(windows)]
-        let is_store = data_dir.to_string_lossy().contains("WindowsApps");
-        #[cfg(not(windows))]
-        let is_store = false;
-        let mirror = cfg.mirror || is_store;
+        let config_file = spicetify_dir.join(Self::config_filename());
 
         Ok(Self {
             config_file,
-            config_root,
-            mirror,
+            spicetify_dir,
             spotify_data_dir: data_dir,
             spotify_exec: exec_path,
             offline_bnk_dir,
@@ -106,17 +101,7 @@ impl AppContext {
 
     #[must_use]
     pub fn spotify_apps_path(&self) -> PathBuf {
-        self.spotify_data_dir.join("Apps")
-    }
-
-    #[must_use]
-    pub fn dest_apps_path(&self) -> PathBuf {
-        if self.mirror { self.config_root.join("apps") } else { self.spotify_apps_path() }
-    }
-
-    #[must_use]
-    pub fn daemon_log_file(&self) -> PathBuf {
-        self.config_root.join("daemon.log")
+        platform::spotify_apps_dir(&self.spotify_data_dir)
     }
 
     #[must_use]
@@ -150,18 +135,14 @@ impl SharedContext {
 }
 
 pub fn build_context(
-    mirror: Option<bool>,
     spotify_data_dir: Option<&str>,
     spotify_exec: Option<&str>,
     offline_bnk_dir: Option<&str>,
 ) -> Result<AppContext> {
-    let config_root = platform::default_spicetify_config_dir();
-    let config_file = config_root.join("config.toml");
+    let spicetify_dir = platform::default_spicetify_dir();
+    let config_file = spicetify_dir.join("config.toml");
     let mut cfg = Config::load(&config_file)?;
 
-    if let Some(v) = mirror {
-        cfg.mirror = v;
-    }
     if let Some(v) = spotify_data_dir {
         cfg.spotify_data_dir = Some(PathBuf::from(v));
     }
@@ -172,10 +153,10 @@ pub fn build_context(
         cfg.offline_bnk_dir = Some(PathBuf::from(v));
     }
 
-    AppContext::from_config(config_root, &cfg)
+    AppContext::from_config(spicetify_dir, &cfg)
 }
 
 pub fn build_fresh_context() -> Result<AppContext> {
-    let config_root = platform::default_spicetify_config_dir();
-    AppContext::from_config(config_root, &Config::default())
+    let spicetify_dir = platform::default_spicetify_dir();
+    AppContext::from_config(spicetify_dir, &Config::default())
 }

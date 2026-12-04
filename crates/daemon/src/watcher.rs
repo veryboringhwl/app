@@ -5,11 +5,12 @@ use std::time::Duration;
 use notify::{Event, EventKind, RecursiveMode, Watcher};
 use spicetify::context::{AppContext, SharedContext};
 use spicetify::fl;
+use spicetify::spotify::xpui;
 use tokio::sync::{Notify, mpsc};
 
 const DEBOUNCE: Duration = Duration::from_millis(500);
 
-pub fn spawn_apps_watcher(
+pub(crate) fn spawn_apps_watcher(
     shared: Arc<SharedContext>,
     shutdown: Arc<Notify>,
     active: Arc<AtomicBool>,
@@ -31,9 +32,7 @@ pub fn spawn_apps_watcher(
                     let Ok(event) = result else {
                         return;
                     };
-                    let changed = event.paths.iter().any(|path| {
-                        path.file_name().and_then(|name| name.to_str()) == Some("xpui.spa")
-                    });
+                    let changed = event.paths.iter().any(|path| xpui::is_packed(path));
                     if changed && let Err(error) = wake_tx.send(()) {
                         tracing::warn!(%error, "apps watcher wake channel closed");
                     }
@@ -80,16 +79,16 @@ pub fn spawn_apps_watcher(
     }))
 }
 
-pub fn spawn_config_watcher(
+pub(crate) fn spawn_config_watcher(
     shared: Arc<SharedContext>,
     shutdown: Arc<Notify>,
     active: Arc<AtomicBool>,
     apps_restart: Arc<Notify>,
 ) -> Option<tokio::task::JoinHandle<()>> {
-    let config_root = shared.load().config_root.clone();
+    let spicetify_dir = shared.load().spicetify_dir.clone();
     let config_file = shared.load().config_file.clone();
-    if let Err(error) = std::fs::create_dir_all(&config_root) {
-        tracing::warn!(error = %error, path = %config_root.display(), "failed to create config directory");
+    if let Err(error) = std::fs::create_dir_all(&spicetify_dir) {
+        tracing::warn!(error = %error, path = %spicetify_dir.display(), "failed to create Spicetify directory");
         return None;
     }
 
@@ -102,8 +101,8 @@ pub fn spawn_config_watcher(
         tracing::warn!("failed to create config watcher");
         return None;
     };
-    if watcher.watch(&config_root, RecursiveMode::NonRecursive).is_err() {
-        tracing::warn!(path = %config_root.display(), "failed to watch config directory");
+    if watcher.watch(&spicetify_dir, RecursiveMode::NonRecursive).is_err() {
+        tracing::warn!(path = %spicetify_dir.display(), "failed to watch Spicetify directory");
         return None;
     }
 
@@ -194,5 +193,5 @@ fn rebuild_context(
 ) -> spicetify::error::Result<AppContext> {
     let base = shared.load_full();
     let cfg = spicetify::context::Config::load(config_file)?;
-    AppContext::from_config(base.config_root.clone(), &cfg)
+    AppContext::from_config(base.spicetify_dir.clone(), &cfg)
 }

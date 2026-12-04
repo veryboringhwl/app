@@ -2,9 +2,23 @@ use std::fs::File;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
+use thiserror::Error;
 use zip::ZipArchive;
 
-use super::ArchiveError;
+#[derive(Debug, Error)]
+pub(crate) enum ArchiveError {
+    #[error("io error: {0}")]
+    Io(#[from] io::Error),
+
+    #[error("zip error: {0}")]
+    Zip(#[from] zip::result::ZipError),
+
+    #[error("illegal path in archive: {0}")]
+    IllegalPath(String),
+
+    #[error("archive limit exceeded: {0}")]
+    Limit(String),
+}
 
 const MAX_ZIP_ENTRIES: usize = 10_000;
 const MAX_ZIP_FILE_BYTES: u64 = 64 * 1024 * 1024;

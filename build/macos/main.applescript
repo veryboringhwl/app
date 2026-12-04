@@ -40,47 +40,37 @@ on addLineToShellConfigs(lineToAdd)
 	end try
 end addLineToShellConfigs
 
-on launchAgentExists(agentName)
+on fileExists(filePath)
 	try
-		do shell script "launchctl list | grep " & quoted form of agentName
+		set fileAlias to POSIX file filePath as alias
 		return true
 	on error
 		return false
 	end try
-end launchAgentExists
+end fileExists
 
-on createLaunchAgent(plistPath, agentName, daemonBinPath)
-	do shell script "plutil -create xml1 " & quoted form of plistPath
-	do shell script "plutil -insert Label -string " & quoted form of agentName & " " & quoted form of plistPath
-	do shell script "plutil -insert ProgramArguments -array -string " & quoted form of daemonBinPath & " " & quoted form of plistPath
-	do shell script "plutil -insert RunAtLoad -bool true " & quoted form of plistPath
-	do shell script "plutil -insert KeepAlive -xml '<dict><key>SuccessfulExit</key><false/></dict>' " & quoted form of plistPath
-end createLaunchAgent
-
-on setupEnvironment(binFolder, binPath, daemonBinPath, launchAgentName)
+on setupEnvironment(binFolder, binPath)
 	set homeFolder to POSIX path of (path to home folder)
 
 	-- Add bin folder to PATH
 	set exportLine to "export PATH=" & quote & binFolder & ":$PATH" & quote & " # Added by Spicetify"
 	addLineToShellConfigs(exportLine)
 
-	-- Install daemon on first run
-	set launchAgentsFolder to homeFolder & "Library/LaunchAgents/"
-	do shell script "mkdir -p " & quoted form of launchAgentsFolder
-	set plistPath to launchAgentsFolder & launchAgentName & ".plist"
-	if not launchAgentExists(launchAgentName) then
-		createLaunchAgent(plistPath, launchAgentName, daemonBinPath)
-		do shell script "launchctl load -w " & quoted form of plistPath
-		do shell script quoted form of binPath & " init"
-		do shell script quoted form of binPath & " sync"
+	-- The presence of the config file means Spicetify has already been initialized.
+	-- Restore keeps the config, so relaunching the app after a restore does not re-init.
+	set configPath to homeFolder & "Library/Application Support/spicetify/config.toml"
+	if fileExists(configPath) then return
 
-		set installRecommended to button returned of (display dialog "Install Marketplace and Standard Library? (Recommended)" buttons {"Skip", "Install"} default button "Install" with icon note)
-		if installRecommended is "Install" then
-			do shell script quoted form of binPath & " install-recommended"
-		end if
+	do shell script quoted form of binPath & " init"
+	do shell script quoted form of binPath & " sync"
 
-		do shell script quoted form of binPath & " apply"
+	set installRecommended to button returned of (display dialog "Install Marketplace and Standard Library? (Recommended)" buttons {"Skip", "Install"} default button "Install" with icon note)
+	if installRecommended is "Install" then
+		do shell script quoted form of binPath & " install-recommended"
 	end if
+
+	-- apply installs the daemon auto-start only after the client has been patched.
+	do shell script quoted form of binPath & " apply"
 end setupEnvironment
 
 on open location input
@@ -88,16 +78,15 @@ on open location input
 	set binFolder to dirname & "Contents/MacOS/"
 	set binPath to binFolder & "spicetify"
 
-	do shell script quoted form of binPath & " protocol " & quoted form of input
+	do shell script quoted form of binPath & " link " & quoted form of input
 end open location
 
 on run
 	set dirname to POSIX path of (path to me)
 	set binFolder to dirname & "Contents/MacOS/"
 	set binPath to binFolder & "spicetify"
-	set daemonBinPath to binFolder & "spicetify-daemon"
 
-	setupEnvironment(binFolder, binPath, daemonBinPath, "app.spicetify.daemon")
+	setupEnvironment(binFolder, binPath)
 
 	tell application "Terminal"
 		activate

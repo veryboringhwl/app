@@ -9,13 +9,14 @@ use axum::response::{IntoResponse, Response};
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_encode};
 use tokio_stream::StreamExt;
 
-use crate::routes::{error_response, host_allowed, renderer_request};
-use crate::server::DaemonState;
+use crate::auth::{host_allowed, renderer_request};
+use crate::response::error_response;
+use crate::state::DaemonState;
 
 const MAX_REQUEST_BODY: usize = 8 * 1024 * 1024;
 const MAX_RESPONSE_BODY: usize = 16 * 1024 * 1024;
 
-pub const PATH_ESCAPE: &AsciiSet =
+pub(crate) const PATH_ESCAPE: &AsciiSet =
     &NON_ALPHANUMERIC.remove(b'-').remove(b'.').remove(b'_').remove(b'~');
 
 const DEFAULT_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
@@ -33,13 +34,13 @@ const INFRA_HEADERS: &[&str] = &[
 
 const SENSITIVE_HEADERS: &[&str] = &["cookie", "authorization", "proxy-authorization"];
 
-pub async fn status() -> Json<serde_json::Value> {
+pub(crate) async fn status() -> Json<serde_json::Value> {
     Json(serde_json::json!({
         "message": format!("Proxy is working as expected (v{})", spicetify::VERSION)
     }))
 }
 
-pub async fn handler(
+pub(crate) async fn handler(
     State(_state): State<Arc<DaemonState>>,
     Path(url): Path<String>,
     method: Method,
@@ -211,7 +212,7 @@ fn apply_response_headers(h: &mut HeaderMap, upstream_headers: &HeaderMap) {
     }
     if let Some(loc) = h.get("location").and_then(|v| v.to_str().ok()) {
         let escaped = percent_encode(loc.as_bytes(), PATH_ESCAPE);
-        let redirect = format!("http://{}/proxy/{escaped}", spicetify::daemon::bind_addr());
+        let redirect = format!("http://{}/proxy/{escaped}", spicetify::daemon_control::bind_addr());
         if let Ok(v) = HeaderValue::from_str(&redirect) {
             drop(h.insert("location", v));
         }

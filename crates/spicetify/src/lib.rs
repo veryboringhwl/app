@@ -1,20 +1,22 @@
 pub mod commands;
 pub mod context;
-pub mod daemon;
+pub mod daemon_control;
 pub mod error;
-pub mod spa;
-pub use i18n_embed_fl;
 pub mod hooks;
 pub mod http;
-pub mod lifecycle;
 pub mod locale;
-pub mod logging;
-pub(crate) mod module;
+pub mod module;
 pub mod net;
-pub use module::catalog::{CATALOG_TTL, Catalog, CatalogModule, CatalogSnapshot, CatalogVersion};
-pub use module::service::{DisableOutcome, ModuleService, ModuleUpdate};
 pub mod platform;
-pub mod process;
+pub mod spotify;
 pub mod update;
-pub(crate) mod util;
+
+pub(crate) mod archive;
+pub(crate) mod hash;
+pub(crate) mod link;
+pub(crate) mod process;
+
+#[doc(hidden)]
+pub use i18n_embed_fl;
+
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

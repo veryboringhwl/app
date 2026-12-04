@@ -5,6 +5,8 @@ Spicetify v3 monorepo — a customization framework for the Spotify desktop clie
 ## Installation (windows only)
 
 > A previous Spicetify v2 installation should be removed or backed up first.
+>
+> Only the standalone Spotify desktop client is supported. Microsoft Store Spotify is not supported.
 
 Download the latest installer from [releases](https://github.com/veryboringhwl/app/releases) (`installer-<version>-windows-x64.exe`) and run it.
 
@@ -58,7 +60,7 @@ Windows only
 cd hooks && bun run install
 ```
 
-Output is written to your Spicetify config directory under `hooks/`.
+Output is written to your Spicetify directory under `hooks/` (`spicetify config spicetify-dir`).
 
 ### 4. Modules
 
@@ -79,13 +81,13 @@ The Windows loader locks a running executable, so the daemon cannot be replaced 
 spicetify daemon uninstall
 ```
 
-Run the supervisor:
+Build and start the dev daemon:
 
 ```sh
-bun app/scripts/dev-daemon.mjs
+bun app/scripts/dev.ts
 ```
 
-It builds into `app/target/dev`, runs that binary, and on source changes stops the child, rebuilds, and starts it again. `spicetify daemon stop` is called first so the installed service does not hold port 7967. Reinstall auto-start when finished:
+It builds into `app/target/dev` and starts that binary through the dev CLI. Reinstall auto-start when finished:
 
 ```sh
 spicetify daemon install

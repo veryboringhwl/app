@@ -1,11 +1,7 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-fn base_dirs() -> directories::BaseDirs {
-    directories::BaseDirs::new().expect("unable to determine user directories")
-}
-
-pub(crate) fn spicetify_config_dir() -> PathBuf {
-    base_dirs().config_dir().join("spicetify")
+pub(crate) fn spicetify_dir() -> PathBuf {
+    super::base_dirs().config_dir().join("spicetify")
 }
 
 pub(crate) const fn spotify_binary_name() -> &'static str {
@@ -17,14 +13,18 @@ pub(crate) fn spotify_data_dir() -> PathBuf {
 }
 
 pub(crate) fn spotify_exec() -> PathBuf {
-    spotify_data_dir().join(spotify_binary_name())
+    spotify_data_dir()
+        .parent()
+        .expect("Spotify data directory always has a Contents parent")
+        .join("MacOS")
+        .join(spotify_binary_name())
 }
 
 pub(crate) fn offline_bnk_dir() -> PathBuf {
-    base_dirs().data_dir().join("Spotify").join("PersistentCache")
+    super::base_dirs().data_dir().join("Spotify").join("PersistentCache")
 }
 
-pub(crate) fn portable_config_dir() -> Option<PathBuf> {
+pub(crate) fn portable_spicetify_dir() -> Option<PathBuf> {
     None
 }
 
@@ -33,3 +33,39 @@ pub(crate) fn register_url_scheme() -> crate::error::Result<()> {
 }
 
 pub(crate) fn unregister_url_scheme() {}
+
+pub(super) fn detect_version(exec_path: &Path) -> crate::error::Result<String> {
+    let app_base = exec_path.parent().and_then(|p| p.parent()).and_then(|p| p.parent());
+
+    if let Some(bundle) = app_base
+        && bundle.extension().is_some_and(|extension| extension == "app")
+    {
+        let output = super::command("mdls")
+            .args(["-name", "kMDItemVersion", "-raw", &bundle.to_string_lossy()])
+            .output()
+            .map_err(|error| anyhow::anyhow!("failed to run mdls: {error}"))?;
+        if output.status.success() {
+            let version = String::from_utf8_lossy(&output.stdout).trim().to_string();
+            if !version.is_empty() {
+                return Ok(version);
+            }
+        }
+    }
+
+    let output = super::command("sh")
+        .args([
+            "-c",
+            "defaults read /Applications/Spotify.app/Contents/Info CFBundleShortVersionString",
+        ])
+        .output()
+        .map_err(|error| anyhow::anyhow!("failed to read Info.plist: {error}"))?;
+
+    if output.status.success() {
+        let version = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        if !version.is_empty() {
+            return Ok(version);
+        }
+    }
+
+    Err(anyhow::anyhow!("unable to detect Spotify version on macOS"))
+}

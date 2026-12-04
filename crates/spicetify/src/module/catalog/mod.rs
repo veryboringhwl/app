@@ -1,23 +1,25 @@
-use std::collections::{BTreeMap, BTreeSet};
-use std::io::Write;
+mod blacklist;
+mod snapshot;
+
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, bail};
-use serde::{Deserialize, Serialize};
 
+pub(crate) use self::blacklist::BlacklistAction;
+pub use self::snapshot::{CatalogModule, CatalogSnapshot, CatalogVersion};
+
+use self::blacklist::{BLACKLIST_CACHE, Blacklist, fetch_blacklist};
+use crate::context::AppContext;
 use crate::error::Result;
-use crate::module::ModulePaths;
-use crate::module::vault::{self, StoreIdentifier, Vault, VersionRecord};
+use crate::module::vault::{StoreIdentifier, Vault, VersionRecord, compare_versions};
 
 const MODULES_CATALOG_URL: &str =
     "https://raw.githubusercontent.com/veryboringhwl/modules/main/vault.json";
 const PKGS_CATALOG_URL: &str =
     "https://raw.githubusercontent.com/veryboringhwl/pkgs/main/vault.json";
-const BLACKLIST_URL: &str =
-    "https://raw.githubusercontent.com/veryboringhwl/pkgs/main/blacklist.json";
 pub const CATALOG_TTL: Duration = Duration::from_mins(5);
-const BLACKLIST_CACHE: &str = "blacklist.cache.json";
 
 #[derive(Debug, Clone)]
 pub struct Catalog {
@@ -27,32 +29,8 @@ pub struct Catalog {
     spotify: semver::Version,
 }
 
-#[derive(Debug, Clone, Serialize)]
-pub struct CatalogSnapshot {
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub recommended: Vec<String>,
-    pub modules: BTreeMap<String, CatalogModule>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct CatalogModule {
-    #[serde(rename = "v")]
-    pub versions: BTreeMap<String, CatalogVersion>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub enabled: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct CatalogVersion {
-    pub installed: bool,
-    pub artifacts: Vec<String>,
-    pub checksum: String,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub dependencies: BTreeMap<String, String>,
-}
-
 impl Catalog {
-    pub async fn fetch(spotify: &semver::Version, config_root: &Path) -> Result<Self> {
+    pub async fn fetch(spotify: &semver::Version, spicetify_dir: &Path) -> Result<Self> {
         let client = crate::http::client(20)?;
         let spotify = semver::Version::new(spotify.major, spotify.minor, spotify.patch);
 
@@ -67,14 +45,14 @@ impl Catalog {
 
         let blacklist = match fetch_blacklist(&client).await {
             Ok(blacklist) => {
-                let path = config_root.join(BLACKLIST_CACHE);
+                let path = spicetify_dir.join(BLACKLIST_CACHE);
                 if let Err(error) = blacklist.save(&path) {
                     tracing::warn!(error = %error, path = %path.display(), "failed to cache module blacklist");
                 }
                 blacklist
             }
             Err(error) => {
-                let path = config_root.join(BLACKLIST_CACHE);
+                let path = spicetify_dir.join(BLACKLIST_CACHE);
                 match Blacklist::load(&path) {
                     Ok(Some(blacklist)) => {
                         tracing::warn!(error = %error, path = %path.display(), "using cached module blacklist");
@@ -113,51 +91,13 @@ impl Catalog {
     }
 
     #[must_use]
-    pub fn recommended(&self) -> Vec<&str> {
+    pub(crate) fn recommended(&self) -> Vec<&str> {
         self.vault
             .recommended
             .iter()
             .filter(|module| self.resolve(module.as_str()).is_ok())
             .map(String::as_str)
             .collect()
-    }
-
-    #[must_use]
-    pub fn snapshot(&self) -> CatalogSnapshot {
-        let mut modules = BTreeMap::new();
-
-        for (module, entry) in &self.vault.modules {
-            let mut versions = BTreeMap::new();
-            for (version, store) in &entry.versions {
-                if self.blacklist.blocked(module, version).is_some()
-                    || !self.supports_spotify(store)
-                {
-                    continue;
-                }
-                drop(versions.insert(
-                    version.clone(),
-                    CatalogVersion {
-                        installed: false,
-                        artifacts: store.artifacts.clone(),
-                        checksum: store.checksum.clone(),
-                        dependencies: store.dependencies.clone(),
-                    },
-                ));
-            }
-
-            if versions.is_empty() {
-                continue;
-            }
-
-            let enabled =
-                entry.enabled.as_ref().filter(|version| versions.contains_key(*version)).cloned();
-            drop(modules.insert(module.clone(), CatalogModule { versions, enabled }));
-        }
-
-        let recommended =
-            self.vault.recommended.iter().filter(|id| modules.contains_key(*id)).cloned().collect();
-
-        CatalogSnapshot { recommended, modules }
     }
 
     pub(crate) fn resolve(&self, raw: &str) -> Result<StoreIdentifier> {
@@ -242,7 +182,7 @@ impl Catalog {
 
     pub(crate) fn ensure_allowed(&self, id: &StoreIdentifier) -> Result<()> {
         if let Some(entry) = self.blacklist.blocked(id.module_identifier(), id.version()) {
-            let reason = entry.reason.trim();
+            let reason = entry.reason().trim();
             if reason.is_empty() {
                 bail!("module '{id}' is blocked by the registry");
             }
@@ -251,52 +191,18 @@ impl Catalog {
         Ok(())
     }
 
-    pub fn enforce_blacklist(&self, config_root: &Path) -> Result<()> {
-        let paths = ModulePaths::from_config_root(config_root);
-        let vault = vault::load(&paths.vault_path)?;
-        let mut removals = Vec::new();
-        let mut disables = BTreeSet::new();
-
-        for (module, entry) in &vault.modules {
-            for version in entry.versions.keys() {
-                let Some(blocked) = self.blacklist.blocked(module, version) else {
-                    continue;
-                };
-                match blocked.action {
-                    BlacklistAction::Remove => {
-                        removals.push(StoreIdentifier::new(module, version)?);
-                    }
-                    BlacklistAction::Disable => {
-                        if entry.enabled.as_deref() == Some(version.as_str()) {
-                            let inserted = disables.insert(module.clone());
-                            if inserted {
-                                tracing::debug!(%module, "queued module for blacklist disable");
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        for id in removals {
-            crate::module::forget(&paths, &id)?;
-        }
-
-        for module in disables {
-            crate::module::disable(&paths, &module)?;
-        }
-
-        Ok(())
+    pub(crate) fn blocked_action(&self, module: &str, version: &str) -> Option<BlacklistAction> {
+        self.blacklist.blocked(module, version).map(blacklist::BlacklistEntry::action)
     }
 }
 
-fn compare_versions(left: &str, right: &str) -> std::cmp::Ordering {
-    match (semver::Version::parse(left), semver::Version::parse(right)) {
-        (Ok(left_version), Ok(right_version)) => {
-            left_version.cmp(&right_version).then_with(|| left.cmp(right))
-        }
-        _ => left.cmp(right),
-    }
+pub(crate) fn fetch_blocking(ctx: &AppContext) -> Result<Catalog> {
+    let version = crate::platform::detect_spotify_version(&ctx.spotify_exec)?;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|error| anyhow::anyhow!("failed to create async runtime: {error}"))?;
+    runtime.block_on(Catalog::fetch(&version, &ctx.spicetify_dir))
 }
 
 async fn fetch_vault(client: &reqwest::Client, url: &str, strict: bool) -> Result<Option<Vault>> {
@@ -321,17 +227,6 @@ async fn fetch_vault(client: &reqwest::Client, url: &str, strict: bool) -> Resul
         retain_valid(&mut vault);
     }
     Ok(Some(vault))
-}
-
-async fn fetch_blacklist(client: &reqwest::Client) -> Result<Blacklist> {
-    let response = client.get(BLACKLIST_URL).send().await.context("fetching module blacklist")?;
-    if response.status() == reqwest::StatusCode::NOT_FOUND {
-        bail!("module blacklist was not found");
-    }
-
-    let response = response.error_for_status().context("fetching module blacklist")?;
-    let body = response.text().await.context("reading module blacklist")?;
-    serde_json::from_str(&body).context("parsing module blacklist")
 }
 
 fn retain_valid(vault: &mut Vault) {
@@ -392,58 +287,4 @@ fn validate_store(id: &StoreIdentifier, store: &VersionRecord) -> Result<()> {
     }
 
     Ok(())
-}
-
-#[derive(Debug, Clone, Default, Deserialize, Serialize)]
-struct Blacklist {
-    #[serde(default)]
-    modules: BTreeMap<String, BlacklistEntry>,
-}
-
-impl Blacklist {
-    fn save(&self, path: &Path) -> Result<()> {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        let serialized = serde_json::to_vec_pretty(self)
-            .context("failed to serialize module blacklist cache")?;
-        let mut file = atomic_write_file::AtomicWriteFile::open(path)?;
-        file.write_all(&serialized)?;
-        file.commit()?;
-        Ok(())
-    }
-
-    fn load(path: &Path) -> Result<Option<Self>> {
-        let raw = match std::fs::read(path) {
-            Ok(raw) => raw,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(error.into()),
-        };
-        serde_json::from_slice(&raw).map(Some).context("failed to parse module blacklist cache")
-    }
-
-    fn blocked(&self, module: &str, version: &str) -> Option<&BlacklistEntry> {
-        let entry = self.modules.get(module)?;
-        let all_versions = entry
-            .versions
-            .as_ref()
-            .is_none_or(|versions| versions.iter().any(|item| item == "*" || item == version));
-        all_versions.then_some(entry)
-    }
-}
-
-#[derive(Debug, Clone, Deserialize, Serialize)]
-struct BlacklistEntry {
-    #[serde(default)]
-    versions: Option<Vec<String>>,
-    action: BlacklistAction,
-    #[serde(default)]
-    reason: String,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(rename_all = "lowercase")]
-enum BlacklistAction {
-    Disable,
-    Remove,
 }

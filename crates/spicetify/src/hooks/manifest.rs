@@ -71,11 +71,6 @@ type CacheEntry = Option<(Instant, Vec<HookSet>)>;
 
 static HOOK_SETS_CACHE: LazyLock<Mutex<CacheEntry>> = LazyLock::new(|| Mutex::new(None));
 
-#[must_use]
-pub fn blocking_client() -> &'static reqwest::blocking::Client {
-    &BLOCKING_CLIENT
-}
-
 fn check_cache() -> Option<Vec<HookSet>> {
     if let Ok(cache) = HOOK_SETS_CACHE.lock()
         && let Some((fetched_at, sets)) = &*cache

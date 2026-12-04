@@ -1,15 +1,14 @@
 pub mod manifest;
-pub mod version_detect;
 
-pub use manifest::{HookSet, blocking_client};
+pub use manifest::HookSet;
 
 use crate::context::AppContext;
+use crate::platform;
 
 #[derive(Debug, Clone)]
 pub struct ResolvedHookSets {
     pub spotify_version: Option<semver::Version>,
     pub matching: Vec<HookSet>,
-    pub all: Vec<HookSet>,
 }
 
 impl ResolvedHookSets {
@@ -19,21 +18,21 @@ impl ResolvedHookSets {
             return None;
         }
         let mut sorted = self.matching.clone();
-        sorted.sort_by(|a, b| {
-            let va = semver::Version::parse(&a.hooks_version).ok();
-            let vb = semver::Version::parse(&b.hooks_version).ok();
-            vb.cmp(&va)
+        sorted.sort_by(|left, right| {
+            let left = semver::Version::parse(&left.hooks_version).ok();
+            let right = semver::Version::parse(&right.hooks_version).ok();
+            right.cmp(&left)
         });
         sorted.into_iter().next()
     }
 }
 
-pub fn resolve_hook_sets(sets: Vec<HookSet>, ctx: &AppContext) -> ResolvedHookSets {
-    let spotify_version = version_detect::detect_spotify_version(ctx).ok();
+pub fn resolve_hook_sets(sets: &[HookSet], ctx: &AppContext) -> ResolvedHookSets {
+    let spotify_version = platform::detect_spotify_version(&ctx.spotify_exec).ok();
 
-    let matching: Vec<HookSet> = spotify_version.as_ref().map_or_else(Vec::new, |v| {
-        sets.iter().filter(|set| set.matches_version(v)).cloned().collect()
+    let matching: Vec<HookSet> = spotify_version.as_ref().map_or_else(Vec::new, |version| {
+        sets.iter().filter(|set| set.matches_version(version)).cloned().collect()
     });
 
-    ResolvedHookSets { spotify_version, matching, all: sets }
+    ResolvedHookSets { spotify_version, matching }
 }

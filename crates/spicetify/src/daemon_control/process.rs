@@ -17,7 +17,7 @@ pub enum DaemonSpawnError {
 
 const DAEMON_START_TIMEOUT: Duration = Duration::from_secs(5);
 
-pub fn spawn() -> Result<(), DaemonSpawnError> {
+pub(crate) fn spawn() -> Result<(), DaemonSpawnError> {
     if super::is_daemon_running() {
         return Ok(());
     }

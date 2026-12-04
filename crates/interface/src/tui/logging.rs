@@ -1,20 +1,18 @@
 use std::fmt;
-use std::sync::OnceLock;
 
 use anyhow::Result;
-use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
+use spicetify::hooks::{HookSet, ResolvedHookSets};
+use tokio::sync::mpsc::UnboundedSender;
 use tracing::Level;
-use tracing_appender::non_blocking::WorkerGuard;
-use tracing_subscriber::EnvFilter;
 use tracing_subscriber::layer::Layer;
 use tracing_subscriber::prelude::*;
 
-use crate::hooks::{HookSet, ResolvedHookSets};
+use crate::logging::default_filter;
 
 #[derive(Debug, Clone)]
-pub struct LogLine {
-    pub level: Level,
-    pub message: String,
+pub(crate) struct LogLine {
+    pub(crate) level: Level,
+    pub(crate) message: String,
 }
 
 impl From<String> for LogLine {
@@ -24,59 +22,22 @@ impl From<String> for LogLine {
 }
 
 #[derive(Debug, Clone)]
-pub enum TuiEvent {
+pub(crate) enum TuiEvent {
     Log(LogLine),
     CommandFinished { success: bool },
     HookManifestFetched { sets: Vec<HookSet> },
     HookSetsResolved { resolved: ResolvedHookSets },
 }
 
-pub type TuiEventSender = UnboundedSender<TuiEvent>;
+pub(crate) type TuiEventSender = UnboundedSender<TuiEvent>;
 
-pub type TuiEventReceiver = UnboundedReceiver<TuiEvent>;
-
-fn default_filter() -> EnvFilter {
-    EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"))
-}
-
-pub fn init_for_tui(tx: TuiEventSender) -> Result<()> {
+pub(crate) fn init_for_tui(tx: TuiEventSender) -> Result<()> {
     let layer = TuiLogLayer { tx };
     tracing_subscriber::registry()
         .with(default_filter())
         .with(layer)
         .try_init()
-        .map_err(|e| anyhow::anyhow!("{e}"))?;
-    Ok(())
-}
-
-pub fn init_for_file(path: &std::path::Path) -> Result<()> {
-    static LOG_GUARD: OnceLock<WorkerGuard> = OnceLock::new();
-
-    let parent = path
-        .parent()
-        .ok_or_else(|| anyhow::anyhow!("log path {} has no parent", path.display()))?;
-    std::fs::create_dir_all(parent)?;
-
-    let appender = tracing_appender::rolling::daily(parent, "daemon.log");
-    let (writer, guard) = tracing_appender::non_blocking(appender);
-    drop(LOG_GUARD.set(guard));
-
-    tracing_subscriber::fmt()
-        .with_env_filter(default_filter())
-        .with_target(true)
-        .with_ansi(false)
-        .with_writer(writer)
-        .try_init()
-        .map_err(|e| anyhow::anyhow!("{e}"))?;
-    Ok(())
-}
-pub fn init_for_cli() -> Result<()> {
-    tracing_subscriber::fmt()
-        .with_env_filter(default_filter())
-        .with_target(false)
-        .without_time()
-        .try_init()
-        .map_err(|e| anyhow::anyhow!("{e}"))?;
+        .map_err(|error| anyhow::anyhow!("{error}"))?;
     Ok(())
 }
 
@@ -97,8 +58,8 @@ where
         event.record(&mut visitor);
         let message = visitor.into_message();
         let tui_event = TuiEvent::Log(LogLine { level: *event.metadata().level(), message });
-        if let Err(e) = self.tx.send(tui_event) {
-            tracing::debug!(error = %e, "tui log receiver dropped");
+        if let Err(error) = self.tx.send(tui_event) {
+            tracing::debug!(error = %error, "tui log receiver dropped");
         }
     }
 }

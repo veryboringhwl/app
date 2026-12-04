@@ -1,6 +1,6 @@
 use std::collections::VecDeque;
 
-use spicetify::logging::LogLine;
+use crate::tui::logging::LogLine;
 
 #[derive(Debug)]
 pub(crate) struct LogBuffer {

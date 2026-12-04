@@ -1,24 +1,15 @@
 use std::io::{self, Write};
 
+use crate::logging;
 use anyhow::Result;
 use clap::{CommandFactory, Parser, Subcommand};
-use i18n_embed_fl as _;
 use spicetify::commands::{
-    ChecksumSource, Command, ConfigAction, DaemonAction, PkgAction, SyncTarget,
+    ChecksumSource, Command, ConfigAction, ConfigPath, DaemonAction, PkgAction, SyncTarget,
 };
-use spicetify::logging;
 
 #[derive(Debug, Parser)]
 #[command(name = "spicetify", version, disable_help_subcommand = true)]
 pub(crate) struct SpicetifyCli {
-    #[arg(
-        short = 'm',
-        long,
-        global = true,
-        num_args = 0..=1,
-        default_missing_value = "true"
-    )]
-    pub(crate) mirror: Option<bool>,
     #[arg(long, global = true)]
     pub(crate) spotify_data_dir: Option<String>,
     #[arg(long, global = true)]
@@ -62,6 +53,11 @@ pub(crate) enum CliCommand {
     },
     #[command(about = "Update Spicetify and the daemon to the latest version")]
     SelfUpdate,
+    #[command(about = "Restore Spotify and remove Spicetify configuration (requires confirmation)")]
+    Uninstall {
+        #[arg(long, help = "Skip the confirmation prompt")]
+        yes: bool,
+    },
     #[command(about = "Update hooks to a specific version")]
     Sync {
         #[arg(long)]
@@ -77,8 +73,18 @@ pub(crate) enum CliCommand {
 
 #[derive(Debug, Clone, Copy, Subcommand)]
 pub(crate) enum CliConfigAction {
-    #[command(about = "Open the configuration folder")]
+    #[command(about = "Open the Spicetify directory")]
     Open,
+    #[command(about = "Print the path to config.toml")]
+    ConfigFile,
+    #[command(about = "Print the Spicetify directory")]
+    SpicetifyDir,
+    #[command(about = "Print the Spotify data directory")]
+    SpotifyDataDir,
+    #[command(about = "Print the Spotify executable")]
+    SpotifyExec,
+    #[command(about = "Print the offline.bnk directory")]
+    OfflineBnkDir,
 }
 
 #[derive(Debug, Clone, Copy, Subcommand)]
@@ -133,6 +139,21 @@ impl From<CliCommand> for Command {
             CliCommand::Config { action } => {
                 let action = match action {
                     Some(CliConfigAction::Open) => ConfigAction::OpenFolder,
+                    Some(CliConfigAction::ConfigFile) => {
+                        ConfigAction::Print(ConfigPath::ConfigFile)
+                    }
+                    Some(CliConfigAction::SpicetifyDir) => {
+                        ConfigAction::Print(ConfigPath::SpicetifyDir)
+                    }
+                    Some(CliConfigAction::SpotifyDataDir) => {
+                        ConfigAction::Print(ConfigPath::SpotifyDataDir)
+                    }
+                    Some(CliConfigAction::SpotifyExec) => {
+                        ConfigAction::Print(ConfigPath::SpotifyExec)
+                    }
+                    Some(CliConfigAction::OfflineBnkDir) => {
+                        ConfigAction::Print(ConfigPath::OfflineBnkDir)
+                    }
                     None => ConfigAction::Show,
                 };
                 Command::Config(action)
@@ -144,6 +165,7 @@ impl From<CliCommand> for Command {
             CliCommand::Link { uri } => Command::Link(uri),
             CliCommand::Pkg { action } => Command::Pkg(action.into()),
             CliCommand::SelfUpdate => Command::SelfUpdate,
+            CliCommand::Uninstall { .. } => Command::Uninstall,
             CliCommand::Sync { url, checksum, checksum_url, unsafe_url } => {
                 Command::Sync(match url {
                     Some(url) => SyncTarget::Url {
@@ -191,23 +213,23 @@ pub(crate) fn parse() -> SpicetifyCli {
 pub(crate) fn run_command(cli: &SpicetifyCli, command: CliCommand) -> Result<()> {
     logging::init_for_cli()?;
 
-    if let CliCommand::Init { yes: false } = &command {
-        eprint!("This will reset all Spicetify configuration. Continue? [y/N] ");
-        io::stderr().flush()?;
-        let mut input = String::new();
-        if io::stdin().read_line(&mut input)? == 0 {
-            return Ok(());
+    let confirmed = match &command {
+        CliCommand::Init { yes: false } => {
+            confirm("This will reset all Spicetify configuration. Continue? [y/N] ")?
         }
-        if !input.trim().eq_ignore_ascii_case("y") {
-            return Ok(());
-        }
+        CliCommand::Uninstall { yes: false } => confirm(
+            "This will restore Spotify and remove all Spicetify configuration and data. \nContinue? [y/N] ",
+        )?,
+        _ => true,
+    };
+    if !confirmed {
+        return Ok(());
     }
 
     let ctx = if matches!(command, CliCommand::Init { .. }) {
         spicetify::context::build_fresh_context()?
     } else {
         spicetify::context::build_context(
-            cli.mirror,
             cli.spotify_data_dir.as_deref(),
             cli.spotify_exec.as_deref(),
             cli.offline_bnk_dir.as_deref(),
@@ -215,6 +237,16 @@ pub(crate) fn run_command(cli: &SpicetifyCli, command: CliCommand) -> Result<()>
     };
 
     spicetify::commands::dispatch(&Command::from(command), &ctx)
+}
+
+fn confirm(prompt: &str) -> Result<bool> {
+    eprint!("{prompt}");
+    io::stderr().flush()?;
+    let mut input = String::new();
+    if io::stdin().read_line(&mut input)? == 0 {
+        return Ok(false);
+    }
+    Ok(input.trim().eq_ignore_ascii_case("y"))
 }
 
 pub(crate) fn print_help() -> Result<()> {

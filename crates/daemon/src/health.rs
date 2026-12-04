@@ -5,11 +5,11 @@ use axum::Json;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
-use spicetify::daemon::HealthInfo;
+use spicetify::daemon_control::HealthInfo;
 
-use crate::server::DaemonState;
+use crate::state::DaemonState;
 
-pub async fn handler(State(state): State<Arc<DaemonState>>) -> impl IntoResponse {
+pub(crate) async fn handler(State(state): State<Arc<DaemonState>>) -> impl IntoResponse {
     let ctx = state.ctx.load_full();
 
     let info = HealthInfo {

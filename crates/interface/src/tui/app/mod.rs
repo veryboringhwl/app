@@ -11,8 +11,7 @@ use ratatui::backend::Backend;
 use ratatui::layout::Rect;
 use spicetify::commands::{ChecksumSource, Command, SyncTarget};
 use spicetify::context::AppContext;
-use spicetify::logging::{LogLine, TuiEvent, TuiEventSender};
-use spicetify::{daemon, fl, hooks};
+use spicetify::{daemon_control, fl, hooks};
 use tokio::sync::broadcast;
 use tokio_stream::StreamExt;
 use tracing::Level;
@@ -22,6 +21,7 @@ use crate::tui::components::hook_selector::HookSelector;
 use crate::tui::components::log_viewer::LogViewer;
 use crate::tui::components::menu_list::{ActivateResult, MenuAction, MenuList};
 use crate::tui::frame_scheduler::FrameRequester;
+use crate::tui::logging::{LogLine, TuiEvent, TuiEventSender};
 use crate::tui::render;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -152,7 +152,7 @@ pub struct TuiApp {
 
     pub(crate) layout: LayoutState,
 
-    pub tx: TuiEventSender,
+    pub(crate) tx: TuiEventSender,
     rx: tokio::sync::mpsc::UnboundedReceiver<TuiEvent>,
     command_handle: Option<tokio::task::JoinHandle<()>>,
 
@@ -171,7 +171,7 @@ impl TuiApp {
         draw_tx: broadcast::Sender<()>,
     ) -> Self {
         let now = Instant::now();
-        let daemon_running = daemon::is_daemon_running();
+        let daemon_running = daemon_control::is_daemon_running();
 
         Self {
             ctx,
@@ -185,7 +185,7 @@ impl TuiApp {
             input: None,
             hook_selector: None,
             daemon_running,
-            daemon_installed: daemon::DaemonManager::create().is_installed(),
+            daemon_installed: daemon_control::DaemonAutostart::create().is_installed(),
             layout: LayoutState {
                 menu_rect: None,
                 body_rect: None,
@@ -569,14 +569,18 @@ fn spawn_daemon_poller(
             tokio::time::sleep(Duration::from_secs(1)).await;
             let prev_running = daemon_running.load(Ordering::Acquire);
             let prev_installed = daemon_installed.load(Ordering::Acquire);
-            if let Ok(running) = tokio::task::spawn_blocking(daemon::is_daemon_running).await {
+            if let Ok(running) =
+                tokio::task::spawn_blocking(daemon_control::is_daemon_running).await
+            {
                 if running != prev_running {
                     frame_requester.schedule();
                 }
                 daemon_running.store(running, Ordering::Release);
             }
-            if let Ok(installed) =
-                tokio::task::spawn_blocking(|| daemon::DaemonManager::create().is_installed()).await
+            if let Ok(installed) = tokio::task::spawn_blocking(|| {
+                daemon_control::DaemonAutostart::create().is_installed()
+            })
+            .await
             {
                 if installed != prev_installed {
                     frame_requester.schedule();

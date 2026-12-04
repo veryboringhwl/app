@@ -3,9 +3,10 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
-use spicetify::Catalog;
+use crate::state::DaemonState;
 use spicetify::context::{AppContext, SharedContext};
-use spicetify::daemon::bind_addr;
+use spicetify::daemon_control::bind_addr;
+use spicetify::module::{CATALOG_TTL, ModuleService};
 
 use crate::{routes, watcher};
 
@@ -13,93 +14,17 @@ const INSTANCE_LOCK_PATH: &str = "spicetify-daemon.lock";
 
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(1);
 
-impl std::fmt::Debug for DaemonState {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("DaemonState")
-            .field("ctx", &self.ctx)
-            .field("shutdown", &self.shutdown)
-            .field("startup", &self.startup)
-            .field("apps_watcher_active", &self.apps_watcher_active)
-            .field("config_watcher_active", &self.config_watcher_active)
-            .field("catalog", &self.catalog)
-            .field("catalog_refresh", &self.catalog_refresh)
-            .field("spotify_version", &self.spotify_version)
-            .finish()
-    }
-}
-
-pub struct DaemonState {
-    pub ctx: Arc<SharedContext>,
-    pub shutdown: Arc<tokio::sync::Notify>,
-    pub startup: std::time::Instant,
-    pub apps_watcher_active: Arc<AtomicBool>,
-    pub config_watcher_active: Arc<AtomicBool>,
-    pub catalog: tokio::sync::RwLock<Option<Catalog>>,
-    pub catalog_refresh: tokio::sync::Mutex<()>,
-    spotify_version: tokio::sync::Mutex<SpotifyVersionCache>,
-}
-
-#[derive(Debug, Default)]
-struct SpotifyVersionCache {
-    fingerprint: Option<(std::time::SystemTime, u64)>,
-    version: Option<semver::Version>,
-}
-
-impl DaemonState {
-    pub async fn ensure_catalog(&self) -> anyhow::Result<()> {
-        let _refresh = self.catalog_refresh.lock().await;
-        let stale = {
-            let catalog = self.catalog.read().await;
-            catalog.as_ref().is_none_or(Catalog::is_stale)
-        };
-        if !stale {
-            return Ok(());
-        }
-
-        let version = self.spotify_version().await?;
-        let ctx = self.ctx.load_full();
-        let catalog = Catalog::fetch(&version, &ctx.config_root).await?;
-        *self.catalog.write().await = Some(catalog);
-        Ok(())
-    }
-
-    async fn spotify_version(&self) -> anyhow::Result<semver::Version> {
-        let ctx = self.ctx.load_full();
-        let metadata = std::fs::metadata(&ctx.spotify_exec)?;
-        let fingerprint = (metadata.modified()?, metadata.len());
-
-        {
-            let cache = self.spotify_version.lock().await;
-            if cache.fingerprint == Some(fingerprint)
-                && let Some(version) = &cache.version
-            {
-                return Ok(version.clone());
-            }
-        }
-
-        let version = tokio::task::spawn_blocking(move || {
-            spicetify::hooks::version_detect::detect_spotify_version(&ctx)
-        })
-        .await??;
-
-        let mut cache = self.spotify_version.lock().await;
-        cache.fingerprint = Some(fingerprint);
-        cache.version = Some(version.clone());
-        Ok(version)
-    }
-}
-
-pub fn run() -> anyhow::Result<()> {
-    let config_root = spicetify::platform::default_spicetify_config_dir();
-    let config_file = config_root.join("config.toml");
+pub(crate) fn run() -> anyhow::Result<()> {
+    let spicetify_dir = spicetify::platform::default_spicetify_dir();
+    let config_file = spicetify_dir.join("config.toml");
     let cfg = spicetify::context::Config::load(&config_file)?;
-    let ctx = AppContext::from_config(config_root, &cfg)?;
+    let ctx = AppContext::from_config(spicetify_dir, &cfg)?;
 
     start(ctx)
 }
 
 fn start(ctx: AppContext) -> anyhow::Result<()> {
-    let _lock = acquire_instance_lock(&ctx.config_root)?;
+    let _lock = acquire_instance_lock(&ctx.spicetify_dir)?;
 
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -110,16 +35,12 @@ fn start(ctx: AppContext) -> anyhow::Result<()> {
         let shutdown = Arc::new(tokio::sync::Notify::new());
         let apps_watcher_active = Arc::new(AtomicBool::new(false));
         let config_watcher_active = Arc::new(AtomicBool::new(false));
-        let state = Arc::new(DaemonState {
-            ctx: Arc::clone(&shared),
-            shutdown: Arc::clone(&shutdown),
-            startup: std::time::Instant::now(),
-            apps_watcher_active: Arc::clone(&apps_watcher_active),
-            config_watcher_active: Arc::clone(&config_watcher_active),
-            catalog: tokio::sync::RwLock::new(None),
-            catalog_refresh: tokio::sync::Mutex::new(()),
-            spotify_version: tokio::sync::Mutex::new(SpotifyVersionCache::default()),
-        });
+        let state = Arc::new(DaemonState::new(
+            Arc::clone(&shared),
+            Arc::clone(&shutdown),
+            Arc::clone(&apps_watcher_active),
+            Arc::clone(&config_watcher_active),
+        ));
 
         let _startup_catalog = tokio::spawn({
             let state = Arc::clone(&state);
@@ -137,7 +58,9 @@ fn start(ctx: AppContext) -> anyhow::Result<()> {
                     return;
                 };
                 let ctx = state.ctx.load_full();
-                if let Err(error) = catalog.enforce_blacklist(&ctx.config_root) {
+                if let Err(error) =
+                    ModuleService::new(&ctx.spicetify_dir).enforce_blacklist(catalog)
+                {
                     tracing::warn!(error = %error, "failed to enforce module blacklist");
                 }
             }
@@ -146,10 +69,8 @@ fn start(ctx: AppContext) -> anyhow::Result<()> {
         let revocation_state = Arc::clone(&state);
         let revocation_shutdown = Arc::clone(&shutdown);
         let _revocation = tokio::spawn(async move {
-            let mut ticker = tokio::time::interval_at(
-                tokio::time::Instant::now() + spicetify::CATALOG_TTL,
-                spicetify::CATALOG_TTL,
-            );
+            let mut ticker =
+                tokio::time::interval_at(tokio::time::Instant::now() + CATALOG_TTL, CATALOG_TTL);
             ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             let mut refresh_failing = false;
             loop {
@@ -177,7 +98,9 @@ fn start(ctx: AppContext) -> anyhow::Result<()> {
                             continue;
                         };
                         let ctx = revocation_state.ctx.load_full();
-                        if let Err(error) = catalog.enforce_blacklist(&ctx.config_root) {
+                        if let Err(error) =
+                            ModuleService::new(&ctx.spicetify_dir).enforce_blacklist(catalog)
+                        {
                             tracing::warn!(error = %error, "failed to enforce module blacklist");
                         }
                     }
@@ -253,9 +176,9 @@ async fn run_server(
     Ok(())
 }
 
-fn acquire_instance_lock(config_root: &Path) -> anyhow::Result<LockGuard> {
-    std::fs::create_dir_all(config_root)?;
-    let lock_path = config_root.join(INSTANCE_LOCK_PATH);
+fn acquire_instance_lock(spicetify_dir: &Path) -> anyhow::Result<LockGuard> {
+    std::fs::create_dir_all(spicetify_dir)?;
+    let lock_path = spicetify_dir.join(INSTANCE_LOCK_PATH);
     let file = std::fs::OpenOptions::new()
         .create(true)
         .truncate(false)
@@ -269,6 +192,6 @@ fn acquire_instance_lock(config_root: &Path) -> anyhow::Result<LockGuard> {
 }
 
 #[derive(Debug)]
-pub struct LockGuard {
+pub(crate) struct LockGuard {
     _file: std::fs::File,
 }

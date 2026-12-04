@@ -1,11 +1,13 @@
+use std::collections::BTreeSet;
 use std::path::Path;
 
 use anyhow::anyhow;
 use serde::Serialize;
 
 use crate::error::Result;
-use crate::module::catalog::Catalog;
-use crate::module::vault::{self, StoreIdentifier};
+use crate::module::catalog::{BlacklistAction, Catalog};
+use crate::module::store;
+use crate::module::vault::{self, StoreIdentifier, VersionRecord};
 use crate::module::{ModulePaths, resolve};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -27,8 +29,8 @@ pub struct ModuleService {
 }
 
 impl ModuleService {
-    pub fn new(config_root: &Path) -> Self {
-        Self { paths: ModulePaths::from_config_root(config_root) }
+    pub fn new(spicetify_dir: &Path) -> Self {
+        Self { paths: ModulePaths::from_spicetify_dir(spicetify_dir) }
     }
 
     pub fn install(&self, catalog: &Catalog, request: &str) -> Result<()> {
@@ -49,11 +51,27 @@ impl ModuleService {
 
         if enable {
             for id in &plan.enables {
-                super::enable(&self.paths, id)?;
+                store::enable(&self.paths, id)?;
             }
         }
 
         Ok(())
+    }
+
+    pub fn install_from_source(&self, id_str: &str, source: &str) -> Result<()> {
+        let id = StoreIdentifier::parse(id_str)?;
+        let normalized = store::normalize_url(source)?;
+        store::upsert_version(
+            &self.paths,
+            &id,
+            VersionRecord {
+                installed: false,
+                artifacts: vec![normalized],
+                checksum: String::new(),
+                ..VersionRecord::default()
+            },
+        )?;
+        store::install(&self.paths, &id)
     }
 
     pub fn install_recommended(&self, catalog: &Catalog) -> Result<()> {
@@ -99,7 +117,7 @@ impl ModuleService {
                 self.install_entry(catalog, &id)?;
             }
             if update.enabled {
-                super::enable(&self.paths, &id)?;
+                store::enable(&self.paths, &id)?;
             }
         }
 
@@ -111,7 +129,7 @@ impl ModuleService {
         let plan = resolve::enable_plan(&vault, request)?;
 
         for id in plan {
-            super::enable(&self.paths, &id)?;
+            store::enable(&self.paths, &id)?;
         }
 
         Ok(())
@@ -133,11 +151,68 @@ impl ModuleService {
         }
 
         for module in plan.dependants {
-            super::disable(&self.paths, &module)?;
+            store::disable(&self.paths, &module)?;
         }
-        super::disable(&self.paths, target)?;
+        store::disable(&self.paths, target)?;
 
         Ok(DisableOutcome::Disabled)
+    }
+
+    pub(crate) fn uninstall(&self, id: &StoreIdentifier, cascade: bool) -> Result<DisableOutcome> {
+        match self.disable(id.module_identifier(), cascade)? {
+            DisableOutcome::Disabled => {
+                store::uninstall(&self.paths, id)?;
+                Ok(DisableOutcome::Disabled)
+            }
+            outcome @ DisableOutcome::ConfirmationRequired { .. } => Ok(outcome),
+        }
+    }
+
+    pub(crate) fn forget(&self, id: &StoreIdentifier, cascade: bool) -> Result<DisableOutcome> {
+        match self.disable(id.module_identifier(), cascade)? {
+            DisableOutcome::Disabled => {
+                store::forget(&self.paths, id)?;
+                Ok(DisableOutcome::Disabled)
+            }
+            outcome @ DisableOutcome::ConfirmationRequired { .. } => Ok(outcome),
+        }
+    }
+
+    pub fn enforce_blacklist(&self, catalog: &Catalog) -> Result<()> {
+        let vault = vault::load(&self.paths.vault_path)?;
+        let mut removals = Vec::new();
+        let mut disables = BTreeSet::new();
+
+        for (module, entry) in &vault.modules {
+            for version in entry.versions.keys() {
+                let Some(action) = catalog.blocked_action(module, version) else {
+                    continue;
+                };
+                match action {
+                    BlacklistAction::Remove => {
+                        removals.push(StoreIdentifier::new(module, version)?);
+                    }
+                    BlacklistAction::Disable => {
+                        if entry.enabled.as_deref() == Some(version.as_str()) {
+                            let inserted = disables.insert(module.clone());
+                            if inserted {
+                                tracing::debug!(%module, "queued module for blacklist disable");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        for id in removals {
+            store::forget(&self.paths, &id)?;
+        }
+
+        for module in disables {
+            store::disable(&self.paths, &module)?;
+        }
+
+        Ok(())
     }
 
     fn install_entry(&self, catalog: &Catalog, id: &StoreIdentifier) -> Result<()> {
@@ -150,12 +225,12 @@ impl ModuleService {
         store.installed = false;
 
         let existed = vault::load(&self.paths.vault_path)?.get_version(id).is_some();
-        super::upsert_version(&self.paths, id, store)?;
+        store::upsert_version(&self.paths, id, store)?;
 
-        match super::install(&self.paths, id) {
+        match store::install(&self.paths, id) {
             Ok(()) => Ok(()),
             Err(error) => {
-                if !existed && let Err(cleanup) = super::forget(&self.paths, id) {
+                if !existed && let Err(cleanup) = store::forget(&self.paths, id) {
                     tracing::warn!(error = %cleanup, "failed to roll back catalog entry for {id}");
                 }
                 Err(error)

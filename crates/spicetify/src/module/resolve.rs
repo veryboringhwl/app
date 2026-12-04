@@ -5,7 +5,7 @@ use semver::{Version, VersionReq};
 
 use crate::error::Result;
 use crate::module::catalog::Catalog;
-use crate::module::vault::{StoreIdentifier, Vault};
+use crate::module::vault::{StoreIdentifier, Vault, compare_versions};
 
 const SPOTIFY_DEPENDENCY: &str = "Spotify";
 
@@ -344,13 +344,4 @@ fn installed_satisfying(
 
 fn is_installed(vault: &Vault, id: &StoreIdentifier) -> bool {
     vault.get_version(id).is_some_and(|store| store.installed)
-}
-
-fn compare_versions(left: &str, right: &str) -> std::cmp::Ordering {
-    match (Version::parse(left), Version::parse(right)) {
-        (Ok(left), Ok(right)) => {
-            left.cmp(&right).then_with(|| left.to_string().cmp(&right.to_string()))
-        }
-        _ => left.cmp(right),
-    }
 }

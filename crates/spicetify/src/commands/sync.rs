@@ -1,7 +1,21 @@
-use super::{ChecksumSource, SyncTarget};
+use crate::archive::untar_zst_bytes;
 use crate::context::AppContext;
 use crate::error::Result;
-use crate::{fl, hooks, util};
+use crate::hash::sha256_hex;
+use crate::http::blocking_client;
+use crate::{fl, hooks};
+
+#[derive(Debug, Clone)]
+pub enum ChecksumSource {
+    Url(String),
+    Value(String),
+}
+
+#[derive(Debug, Clone)]
+pub enum SyncTarget {
+    Auto,
+    Url { url: String, checksum: Option<ChecksumSource>, allow_unsigned: bool },
+}
 
 pub(crate) fn run(ctx: &AppContext, target: &SyncTarget) -> Result<()> {
     let (url, checksum, allow_unsigned) = resolve_target(ctx, target)?;
@@ -22,7 +36,7 @@ fn resolve_target(
             if sets.is_empty() {
                 anyhow::bail!("no hook sets available");
             }
-            let resolved = hooks::resolve_hook_sets(sets, ctx);
+            let resolved = hooks::resolve_hook_sets(&sets, ctx);
 
             if let Some(ref version) = resolved.spotify_version {
                 tracing::info!("detected Spotify {version}");
@@ -59,7 +73,7 @@ fn download_and_verify(
     allow_unsigned: bool,
 ) -> Result<Vec<u8>> {
     require_https(url, allow_unsigned, "hooks archive")?;
-    let client = hooks::blocking_client();
+    let client = blocking_client(30)?;
     let bytes = client
         .get(url)
         .send()
@@ -85,7 +99,7 @@ fn download_and_verify(
     match expected {
         Some(expected) => {
             let expected = expected.split_whitespace().next().unwrap_or_default();
-            let actual = util::sha256_hex(&bytes);
+            let actual = sha256_hex(&bytes);
             if !expected.eq_ignore_ascii_case(&actual) {
                 anyhow::bail!("hooks checksum mismatch: expected {expected}, downloaded {actual}");
             }
@@ -102,16 +116,16 @@ fn download_and_verify(
 }
 
 fn install_hooks(ctx: &AppContext, bytes: &[u8]) -> Result<()> {
-    let hooks = ctx.config_root.join("hooks");
-    let staging = ctx.config_root.join("hooks.staging");
-    let backup = ctx.config_root.join("hooks.backup");
+    let hooks = ctx.spicetify_dir.join("hooks");
+    let staging = ctx.spicetify_dir.join("hooks.staging");
+    let backup = ctx.spicetify_dir.join("hooks.backup");
 
     if let Err(e) = std::fs::remove_dir_all(&staging)
         && e.kind() != std::io::ErrorKind::NotFound
     {
         return Err(anyhow::anyhow!("failed to clean hooks staging directory: {e}"));
     }
-    util::untar_zst_bytes(bytes, &staging)?;
+    untar_zst_bytes(bytes, &staging)?;
 
     if !staging.join("index.js").is_file() {
         if let Err(cleanup) = std::fs::remove_dir_all(&staging) {

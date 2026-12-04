@@ -4,12 +4,12 @@ use crossterm::event::{KeyCode, KeyEventKind, KeyModifiers, MouseButton, MouseEv
 use ratatui::layout::Position;
 use spicetify::commands::{ChecksumSource, Command, PkgAction, SyncTarget};
 use spicetify::hooks;
-use spicetify::logging::TuiEvent;
 
 use super::{Action, InputStep, TuiApp};
 use crate::tui::components::confirm_quit::{self, DialogHit};
 use crate::tui::components::menu_list::MenuAction;
 use crate::tui::components::primitives::{button, dialog};
+use crate::tui::logging::TuiEvent;
 
 impl TuiApp {
     pub(crate) fn handle_key(&mut self, key: crossterm::event::KeyEvent) {
@@ -81,7 +81,7 @@ impl TuiApp {
                     let ctx = self.ctx.clone();
                     let tx = self.tx.clone();
                     drop(tokio::task::spawn_blocking(move || {
-                        let resolved = hooks::resolve_hook_sets(selector.sets, &ctx);
+                        let resolved = hooks::resolve_hook_sets(&selector.sets, &ctx);
                         if tx.send(TuiEvent::HookSetsResolved { resolved }).is_err() {
                             tracing::warn!("hook sets resolved receiver dropped");
                         }

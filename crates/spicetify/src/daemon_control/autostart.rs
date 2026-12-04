@@ -5,7 +5,7 @@ use std::time::Duration;
 use thiserror::Error;
 
 #[derive(Debug, Error)]
-pub enum DaemonManagerError {
+pub enum DaemonAutostartError {
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
 
@@ -20,7 +20,7 @@ pub enum DaemonManagerError {
 }
 
 #[derive(Debug, Clone, Copy)]
-pub enum DaemonManager {
+pub enum DaemonAutostart {
     #[cfg(windows)]
     Windows,
     #[cfg(target_os = "macos")]
@@ -31,7 +31,7 @@ pub enum DaemonManager {
     Unsupported,
 }
 
-impl DaemonManager {
+impl DaemonAutostart {
     pub fn create() -> Self {
         #[cfg(windows)]
         {
@@ -51,20 +51,20 @@ impl DaemonManager {
         }
     }
 
-    pub fn install(self) -> Result<(), DaemonManagerError> {
+    pub fn install(self) -> Result<(), DaemonAutostartError> {
         match self {
             #[cfg(windows)]
-            Self::Windows => WindowsDaemonManager::install(),
+            Self::Windows => WindowsAutostart::install(),
             #[cfg(target_os = "macos")]
-            Self::Macos => MacosDaemonManager::install(),
+            Self::Macos => MacosAutostart::install(),
             #[cfg(target_os = "linux")]
-            Self::Linux => LinuxDaemonManager::install(),
+            Self::Linux => LinuxAutostart::install(),
             #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
-            Self::Unsupported => UnsupportedDaemonManager::install(),
+            Self::Unsupported => UnsupportedAutostart::install(),
         }
     }
 
-    pub fn restart(self) -> Result<(), DaemonManagerError> {
+    pub fn restart(self) -> Result<(), DaemonAutostartError> {
         if self.is_installed() {
             self.uninstall();
             self.install()
@@ -77,37 +77,37 @@ impl DaemonManager {
     pub fn uninstall(self) {
         match self {
             #[cfg(windows)]
-            Self::Windows => WindowsDaemonManager::uninstall(),
+            Self::Windows => WindowsAutostart::uninstall(),
             #[cfg(target_os = "macos")]
-            Self::Macos => MacosDaemonManager::uninstall(),
+            Self::Macos => MacosAutostart::uninstall(),
             #[cfg(target_os = "linux")]
-            Self::Linux => LinuxDaemonManager::uninstall(),
+            Self::Linux => LinuxAutostart::uninstall(),
             #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
-            Self::Unsupported => UnsupportedDaemonManager::uninstall(),
+            Self::Unsupported => UnsupportedAutostart::uninstall(),
         }
     }
 
     pub fn is_installed(self) -> bool {
         match self {
             #[cfg(windows)]
-            Self::Windows => WindowsDaemonManager::is_installed(),
+            Self::Windows => WindowsAutostart::is_installed(),
             #[cfg(target_os = "macos")]
-            Self::Macos => MacosDaemonManager::is_installed(),
+            Self::Macos => MacosAutostart::is_installed(),
             #[cfg(target_os = "linux")]
-            Self::Linux => LinuxDaemonManager::is_installed(),
+            Self::Linux => LinuxAutostart::is_installed(),
             #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
-            Self::Unsupported => UnsupportedDaemonManager::is_installed(),
+            Self::Unsupported => UnsupportedAutostart::is_installed(),
         }
     }
 }
 
 #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 #[derive(Debug, Clone, Copy)]
-pub struct UnsupportedDaemonManager;
+pub(crate) struct UnsupportedAutostart;
 #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
-impl UnsupportedDaemonManager {
-    fn install() -> Result<(), DaemonManagerError> {
-        Err(DaemonManagerError::Unsupported)
+impl UnsupportedAutostart {
+    fn install() -> Result<(), DaemonAutostartError> {
+        Err(DaemonAutostartError::Unsupported)
     }
 
     fn uninstall() {}
@@ -119,10 +119,10 @@ impl UnsupportedDaemonManager {
 
 #[cfg(windows)]
 #[derive(Debug, Clone, Copy)]
-pub struct WindowsDaemonManager;
+pub(crate) struct WindowsAutostart;
 #[cfg(windows)]
-impl WindowsDaemonManager {
-    fn install() -> Result<(), DaemonManagerError> {
+impl WindowsAutostart {
+    fn install() -> Result<(), DaemonAutostartError> {
         use windows_registry::CURRENT_USER;
 
         let exe = current_exe()?;
@@ -163,16 +163,16 @@ impl WindowsDaemonManager {
 }
 
 #[cfg(windows)]
-fn registry_err(e: impl std::fmt::Display) -> DaemonManagerError {
-    DaemonManagerError::Io(std::io::Error::other(e.to_string()))
+fn registry_err(e: impl std::fmt::Display) -> DaemonAutostartError {
+    DaemonAutostartError::Io(std::io::Error::other(e.to_string()))
 }
 
 #[cfg(target_os = "macos")]
 #[derive(Debug, Clone, Copy)]
-pub struct MacosDaemonManager;
+pub(crate) struct MacosAutostart;
 #[cfg(target_os = "macos")]
-impl MacosDaemonManager {
-    fn install() -> Result<(), DaemonManagerError> {
+impl MacosAutostart {
+    fn install() -> Result<(), DaemonAutostartError> {
         let plist_dir = home_dir()?.join("Library/LaunchAgents");
         std::fs::create_dir_all(&plist_dir)?;
         let exe = current_exe()?;
@@ -227,12 +227,12 @@ impl MacosDaemonManager {
 
 #[cfg(target_os = "linux")]
 #[derive(Debug, Clone, Copy)]
-pub struct LinuxDaemonManager;
+pub(crate) struct LinuxAutostart;
 #[cfg(target_os = "linux")]
-impl LinuxDaemonManager {
-    fn install() -> Result<(), DaemonManagerError> {
+impl LinuxAutostart {
+    fn install() -> Result<(), DaemonAutostartError> {
         if !is_systemd_available() {
-            return Err(DaemonManagerError::Unsupported);
+            return Err(DaemonAutostartError::Unsupported);
         }
 
         let systemd_dir = home_dir()?.join(".config/systemd/user");
@@ -293,8 +293,8 @@ WantedBy=default.target
     }
 }
 
-fn current_exe() -> Result<PathBuf, DaemonManagerError> {
-    std::env::current_exe().map_err(DaemonManagerError::Io)
+fn current_exe() -> Result<PathBuf, DaemonAutostartError> {
+    std::env::current_exe().map_err(DaemonAutostartError::Io)
 }
 
 #[cfg(target_os = "macos")]
@@ -303,9 +303,9 @@ fn xml_escape(s: &str) -> String {
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-fn home_dir() -> Result<PathBuf, DaemonManagerError> {
+fn home_dir() -> Result<PathBuf, DaemonAutostartError> {
     directories::BaseDirs::new().map(|b| b.home_dir().to_path_buf()).ok_or_else(|| {
-        DaemonManagerError::Io(std::io::Error::new(
+        DaemonAutostartError::Io(std::io::Error::new(
             std::io::ErrorKind::NotFound,
             "home directory not found",
         ))
@@ -338,20 +338,20 @@ fn systemd_quote(s: &str) -> String {
 }
 
 #[cfg(target_os = "linux")]
-fn run_systemctl(args: &[&str]) -> Result<(), DaemonManagerError> {
+fn run_systemctl(args: &[&str]) -> Result<(), DaemonAutostartError> {
     let mut child = std::process::Command::new("systemctl")
         .args(args)
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn()
-        .map_err(|e| DaemonManagerError::Systemctl(format!("failed to spawn systemctl: {e}")))?;
+        .map_err(|e| DaemonAutostartError::Systemctl(format!("failed to spawn systemctl: {e}")))?;
 
     let deadline = std::time::Instant::now() + Duration::from_secs(15);
     loop {
         match child.try_wait()? {
             Some(status) if status.success() => return Ok(()),
             Some(status) => {
-                return Err(DaemonManagerError::Systemctl(format!(
+                return Err(DaemonAutostartError::Systemctl(format!(
                     "systemctl {} exited with {status}",
                     args.join(" "),
                 )));
@@ -360,7 +360,7 @@ fn run_systemctl(args: &[&str]) -> Result<(), DaemonManagerError> {
                 if std::time::Instant::now() >= deadline {
                     child.kill()?;
                     child.wait().map(|_| ())?;
-                    return Err(DaemonManagerError::Systemctl(format!(
+                    return Err(DaemonAutostartError::Systemctl(format!(
                         "systemctl {} timed out after 15s",
                         args.join(" "),
                     )));

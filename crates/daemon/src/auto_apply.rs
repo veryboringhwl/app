@@ -1,10 +1,10 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use spicetify::commands::{self, Command};
+use spicetify::commands::apply::{self, ApplyOutcome};
 use spicetify::context::{AppContext, SharedContext};
-use spicetify::process;
-use spicetify::spa::{self, SpaFingerprint};
+use spicetify::spotify::xpui::SpaFingerprint;
+use spicetify::spotify::{updater, xpui};
 use tokio::sync::{Notify, mpsc};
 
 const IDLE_INTERVAL: Duration = Duration::from_secs(1);
@@ -12,7 +12,7 @@ const FALLBACK_DELAY: Duration = Duration::from_millis(500);
 const RETRY_DELAY: Duration = Duration::from_secs(5);
 const MAX_RETRY_DELAY: Duration = Duration::from_secs(300);
 
-pub async fn run(
+pub(crate) async fn run(
     shared: Arc<SharedContext>,
     mut wake: mpsc::UnboundedReceiver<()>,
     shutdown: Arc<Notify>,
@@ -57,8 +57,8 @@ struct Failure {
 impl Reconciler {
     async fn reconcile(&mut self, ctx: &Arc<AppContext>) -> anyhow::Result<Option<Duration>> {
         let now = Instant::now();
-        let spa_path = ctx.spotify_apps_path().join("xpui.spa");
-        let Some(fingerprint) = spa::fingerprint(&spa_path)? else {
+        let spa_path = xpui::packed(&ctx.spotify_apps_path());
+        let Some(fingerprint) = xpui::fingerprint(&spa_path)? else {
             self.applied = None;
             self.failure = None;
             self.seen = None;
@@ -74,13 +74,13 @@ impl Reconciler {
             return Ok(Some(remaining));
         }
 
-        if process::spotify_updater_running() {
+        if updater::spotify_updater_running() {
             self.seen = None;
-            let waited = tokio::task::spawn_blocking(process::wait_for_spotify_updater).await;
+            let waited = tokio::task::spawn_blocking(updater::wait_for_spotify_updater).await;
             if let Err(error) = waited {
                 tracing::warn!(%error, "failed to wait for the Spotify updater");
             }
-            let Some(fingerprint) = spa::fingerprint(&spa_path)? else {
+            let Some(fingerprint) = xpui::fingerprint(&spa_path)? else {
                 self.applied = None;
                 self.failure = None;
                 self.seen = None;
@@ -124,14 +124,12 @@ impl Reconciler {
         fingerprint: SpaFingerprint,
     ) -> anyhow::Result<()> {
         let apply_ctx = Arc::clone(ctx);
-        let result = tokio::task::spawn_blocking(move || {
-            commands::dispatch(&Command::ApplyAuto, &apply_ctx)
-        })
-        .await
-        .map_err(|error| anyhow::anyhow!("apply task failed: {error}"))?;
+        let result = tokio::task::spawn_blocking(move || apply::run_with(&apply_ctx))
+            .await
+            .map_err(|error| anyhow::anyhow!("apply task failed: {error}"))?;
 
         match result {
-            Ok(()) => {
+            Ok(ApplyOutcome::Applied | ApplyOutcome::AlreadyApplied) => {
                 self.applied = Some(fingerprint);
                 self.failure = None;
             }

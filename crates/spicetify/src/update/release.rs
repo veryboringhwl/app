@@ -83,7 +83,7 @@ pub fn binary_name() -> &'static str {
 
 pub fn compute_sha256(path: &std::path::Path) -> std::io::Result<String> {
     let bytes = std::fs::read(path)?;
-    Ok(crate::util::sha256_hex(&bytes))
+    Ok(crate::hash::sha256_hex(&bytes))
 }
 
 pub fn verify_checksum(path: &std::path::Path, expected: &str) -> Result<(), ChecksumError> {

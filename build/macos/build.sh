@@ -47,6 +47,18 @@ plutil -remove NSSystemAdministrationUsageDescription "$INFO" 2>/dev/null || tru
 
 codesign --deep --force --sign - --timestamp=none "$output_dir/Spicetify.app"
 
+osacompile -x -o "$output_dir/Uninstall Spicetify.app" uninstall.applescript
+
+rm -f "$output_dir/Uninstall Spicetify.app/Contents/Resources/applet.icns"
+cp installer/AppIcon.icns "$output_dir/Uninstall Spicetify.app/Contents/Resources/AppIcon.icns"
+
+UNINSTALL_INFO="$output_dir/Uninstall Spicetify.app/Contents/Info.plist"
+plutil -replace CFBundleName -string "Uninstall Spicetify" "$UNINSTALL_INFO"
+plutil -replace CFBundleIdentifier -string "app.spicetify.uninstall" "$UNINSTALL_INFO"
+plutil -replace CFBundleIconFile -string AppIcon.icns "$UNINSTALL_INFO"
+
+codesign --deep --force --sign - --timestamp=none "$output_dir/Uninstall Spicetify.app"
+
 create-dmg \
 	--volname "Spicetify" \
 	--volicon "installer/VolumeIcon.icns" \
@@ -57,6 +69,7 @@ create-dmg \
 	--icon "Spicetify.app" 180 170 \
 	--hide-extension "Spicetify.app" \
 	--app-drop-link 480 170 \
+	--add-file "Uninstall Spicetify.app" "$output_dir/Uninstall Spicetify.app" 480 300 \
 	"$output_dir/spicetify-$version-macos-$arch.dmg" \
 	"$output_dir/Spicetify.app"
 
@@ -64,7 +77,7 @@ tar -c --zstd -f "$output_dir/spicetify-$version-macos-$arch.tar.zst" \
 	-C "$output_dir" spicetify spicetify-daemon
 
 rm -f "$output_dir/spicetify" "$output_dir/spicetify-daemon"
-rm -rf "$output_dir/Spicetify.app"
+rm -rf "$output_dir/Spicetify.app" "$output_dir/Uninstall Spicetify.app"
 
 echo ""
 echo "  DMG:   $output_dir/spicetify-$version-macos-$arch.dmg"

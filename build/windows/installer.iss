@@ -33,6 +33,8 @@ AppSupportURL=https://spicetify.app
 AppUpdatesURL=https://spicetify.app
 DefaultDirName={localappdata}\Spicetify
 DisableProgramGroupPage=yes
+; Keep the destination page visible on upgrades so the install location can be changed.
+DisableDirPage=no
 PrivilegesRequired=lowest
 OutputDir={#OutputDir}
 OutputBaseFilename=installer-{#AppVersion}-windows-{#OutputArch}
@@ -95,17 +97,21 @@ Filename: "{app}\bin\spicetify.exe"; Parameters: "apply"; WorkingDir: "{app}"; F
 Filename: "{app}\bin\spicetify.exe"; Description: "Launch Spicetify"; Flags: nowait postinstall shellexec; WorkingDir: "{app}"; Check: not IsUpdating
 
 [UninstallRun]
-Filename: "{app}\bin\spicetify.exe"; Parameters: "daemon stop"; WorkingDir: "{app}"; Flags: runhidden; RunOnceId: "StopDaemon"
-Filename: "{app}\bin\spicetify.exe"; Parameters: "daemon uninstall"; WorkingDir: "{app}"; Flags: runhidden; RunOnceId: "UninstallDaemon"
-Filename: "{app}\bin\spicetify.exe"; Parameters: "restore"; WorkingDir: "{app}"; Flags: runhidden; StatusMsg: "Reverting Spicetify changes..."; RunOnceId: "RestoreSpicetify"
+Filename: "{app}\bin\spicetify.exe"; Parameters: "uninstall --yes"; WorkingDir: "{app}"; Flags: runhidden; StatusMsg: "Uninstalling Spicetify..."; RunOnceId: "UninstallSpicetify"
+
+[UninstallDelete]
+Type: dirifempty; Name: "{app}\bin"
+Type: dirifempty; Name: "{app}"
 
 [Code]
 var
   IsFresh: Boolean;
+  PreviousInstallDir: string;
 
 function InitializeSetup: Boolean;
 begin
   IsFresh := not RegKeyExists(HKCU, 'Software\{#AppName}');
+  RegQueryStringValue(HKCU, 'Software\{#AppName}', 'InstallDir', PreviousInstallDir);
   Result := True;
 end;
 
@@ -129,6 +135,37 @@ begin
   Result := ExpandConstant('{app}');
 end;
 
+function RemovePathEntry(CurrentPath, Entry: string): string;
+var
+  i: Integer;
+  Part, NewPath: string;
+begin
+  NewPath := '';
+  Part := '';
+  for i := 1 to Length(CurrentPath) do
+  begin
+    if CurrentPath[i] = ';' then
+    begin
+      if (Part <> '') and (CompareText(Part, Entry) <> 0) then
+      begin
+        if NewPath <> '' then
+          NewPath := NewPath + ';';
+        NewPath := NewPath + Part;
+      end;
+      Part := '';
+    end
+    else
+      Part := Part + CurrentPath[i];
+  end;
+  if (Part <> '') and (CompareText(Part, Entry) <> 0) then
+  begin
+    if NewPath <> '' then
+      NewPath := NewPath + ';';
+    NewPath := NewPath + Part;
+  end;
+  Result := NewPath;
+end;
+
 procedure CurStepChanged(CurStep: TSetupStep);
 var
   CurrentPath, Entry: string;
@@ -146,11 +183,19 @@ begin
 
       if RegQueryStringValue(HKCU, 'Environment', 'Path', CurrentPath) then
       begin
+        { Drop the PATH entry of the previous install when the location changed. }
+        if (PreviousInstallDir <> '') and
+           (CompareText(PreviousInstallDir, ExpandConstant('{app}')) <> 0) then
+          CurrentPath := RemovePathEntry(CurrentPath, PreviousInstallDir + '\bin');
+
         if Pos(';' + UpperCase(Entry) + ';', ';' + UpperCase(CurrentPath) + ';') = 0 then
         begin
-          CurrentPath := CurrentPath + ';' + Entry;
-          RegWriteExpandStringValue(HKCU, 'Environment', 'Path', CurrentPath);
+          if CurrentPath <> '' then
+            CurrentPath := CurrentPath + ';';
+          CurrentPath := CurrentPath + Entry;
         end;
+
+        RegWriteExpandStringValue(HKCU, 'Environment', 'Path', CurrentPath);
       end
       else
         RegWriteExpandStringValue(HKCU, 'Environment', 'Path', Entry);
@@ -162,40 +207,13 @@ end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
-  CurrentPath, Entry, NewPath, Part: string;
-  i: Integer;
+  CurrentPath, Entry: string;
 begin
   if CurUninstallStep = usPostUninstall then
   begin
     Entry := ExpandConstant('{app}\bin');
 
     if RegQueryStringValue(HKCU, 'Environment', 'Path', CurrentPath) then
-    begin
-      NewPath := '';
-      Part := '';
-      for i := 1 to Length(CurrentPath) do
-      begin
-        if CurrentPath[i] = ';' then
-        begin
-          if (Part <> '') and (UpperCase(Part) <> UpperCase(Entry)) then
-          begin
-            if NewPath <> '' then
-              NewPath := NewPath + ';';
-            NewPath := NewPath + Part;
-          end;
-          Part := '';
-        end
-        else
-          Part := Part + CurrentPath[i];
-      end;
-      if (Part <> '') and (UpperCase(Part) <> UpperCase(Entry)) then
-      begin
-        if NewPath <> '' then
-          NewPath := NewPath + ';';
-        NewPath := NewPath + Part;
-      end;
-
-      RegWriteExpandStringValue(HKCU, 'Environment', 'Path', NewPath);
-    end;
+      RegWriteExpandStringValue(HKCU, 'Environment', 'Path', RemovePathEntry(CurrentPath, Entry));
   end;
 end;

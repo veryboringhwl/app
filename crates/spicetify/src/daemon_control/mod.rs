@@ -4,12 +4,13 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
+mod autostart;
+mod process;
+
+pub use autostart::{DaemonAutostart, DaemonAutostartError};
+pub(crate) use process::spawn;
+
 pub const CLIENT_HEADER: &str = "x-spicetify-client";
-
-pub mod manager;
-pub mod process;
-
-pub use manager::{DaemonManager, DaemonManagerError};
 
 const BIND_ADDR: SocketAddr = SocketAddr::new(std::net::IpAddr::V4(Ipv4Addr::LOCALHOST), 7967);
 
@@ -19,17 +20,17 @@ pub fn bind_addr() -> SocketAddr {
 }
 
 #[must_use]
-pub fn daemon_binary_name() -> &'static str {
+pub(crate) fn daemon_binary_name() -> &'static str {
     if cfg!(windows) { "spicetify-daemon.exe" } else { "spicetify-daemon" }
 }
 
 #[must_use]
-pub fn daemon_binary_for(exe: &Path) -> PathBuf {
+pub(crate) fn daemon_binary_for(exe: &Path) -> PathBuf {
     let dir = exe.parent().expect("current_exe always has a parent directory");
     dir.join(daemon_binary_name())
 }
 
-pub fn daemon_binary_path() -> std::io::Result<PathBuf> {
+pub(crate) fn daemon_binary_path() -> std::io::Result<PathBuf> {
     Ok(daemon_binary_for(&std::env::current_exe()?))
 }
 
@@ -41,8 +42,8 @@ pub fn is_daemon_running() -> bool {
 #[must_use]
 pub fn health_check() -> Option<HealthInfo> {
     let client = crate::http::daemon_local_client();
-    let resp = client.get(format!("http://{BIND_ADDR}/health")).send().ok()?;
-    resp.json().ok()
+    let response = client.get(format!("http://{BIND_ADDR}/health")).send().ok()?;
+    response.json().ok()
 }
 
 const SHUTDOWN_WAIT: Duration = Duration::from_secs(3);
@@ -52,8 +53,8 @@ pub fn shutdown_daemon() {
     tracing::info!("Shutting down daemon");
     let client = crate::http::daemon_local_client();
     let request = client.post(format!("http://{BIND_ADDR}/shutdown")).header(CLIENT_HEADER, "cli");
-    if let Err(e) = request.send() {
-        tracing::warn!(error = %e, "failed to send shutdown request to daemon");
+    if let Err(error) = request.send() {
+        tracing::warn!(error = %error, "failed to send shutdown request to daemon");
     }
 
     if wait_for_daemon_exit(SHUTDOWN_WAIT) {

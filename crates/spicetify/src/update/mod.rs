@@ -73,11 +73,11 @@ pub async fn download_update(
     let new_binary = staging_dir.join(release::binary_name());
     verify_staged_binary(&new_binary)?;
 
-    let daemon_binary = staging_dir.join(crate::daemon::daemon_binary_name());
+    let daemon_binary = staging_dir.join(crate::daemon_control::daemon_binary_name());
     if !daemon_binary.exists() {
         anyhow::bail!(
             "release archive does not contain {}; refusing a partial update",
-            crate::daemon::daemon_binary_name()
+            crate::daemon_control::daemon_binary_name()
         );
     }
     verify_staged_binary(&daemon_binary)
@@ -90,12 +90,12 @@ pub fn install_update(staged: &StagedUpdate) -> Result<()> {
     let current_exe = std::env::current_exe()?;
     let install_dir = current_exe.parent().context("exe has no parent dir")?;
 
-    let daemon_path = install_dir.join(crate::daemon::daemon_binary_name());
-    let daemon_was_running = crate::daemon::is_daemon_running();
-    let daemon_installed = crate::daemon::DaemonManager::create().is_installed();
+    let daemon_path = install_dir.join(crate::daemon_control::daemon_binary_name());
+    let daemon_was_running = crate::daemon_control::is_daemon_running();
+    let daemon_installed = crate::daemon_control::DaemonAutostart::create().is_installed();
 
     if daemon_was_running {
-        crate::daemon::shutdown_daemon();
+        crate::daemon_control::shutdown_daemon();
     }
 
     replace_binary(&staged.daemon_binary, &daemon_path)
@@ -107,7 +107,7 @@ pub fn install_update(staged: &StagedUpdate) -> Result<()> {
     }
 
     if (daemon_was_running || daemon_installed)
-        && let Err(error) = crate::daemon::DaemonManager::create().restart()
+        && let Err(error) = crate::daemon_control::DaemonAutostart::create().restart()
     {
         tracing::error!(%error, "failed to restart the updated daemon");
     }
@@ -272,10 +272,10 @@ fn extract_archive(archive_path: &Path, dest: &Path) -> Result<()> {
         archive_path.to_str().is_some_and(|n| n.to_ascii_lowercase().ends_with(".tar.zst"));
 
     if is_zip {
-        crate::util::unzip_file(archive_path, dest).context("failed to unzip archive")?;
+        crate::archive::unzip_file(archive_path, dest).context("failed to unzip archive")?;
     } else if is_tar_zst {
         let bytes = std::fs::read(archive_path).context("failed to read archive")?;
-        crate::util::untar_zst_bytes(&bytes, dest).context("failed to extract tar.zst")?;
+        crate::archive::untar_zst_bytes(&bytes, dest).context("failed to extract tar.zst")?;
     } else {
         let name = archive_path.file_name().and_then(|n| n.to_str()).unwrap_or("unknown");
         anyhow::bail!("unsupported archive format: {name}");

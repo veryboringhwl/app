@@ -566,28 +566,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "daemon"
-version = "0.0.11"
-dependencies = [
- "anyhow",
- "axum",
- "fs4",
- "i18n-embed-fl",
- "notify",
- "percent-encoding",
- "reqwest",
- "semver",
- "serde_json",
- "spicetify",
- "tokio",
- "tokio-stream",
- "tower-http 0.7.1",
- "tracing",
- "url",
- "winresource",
-]
-
-[[package]]
 name = "darling"
 version = "0.24.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1415,12 +1393,12 @@ dependencies = [
  "anyhow",
  "clap",
  "crossterm",
- "i18n-embed-fl",
  "ratatui",
  "spicetify",
  "tokio",
  "tokio-stream",
  "tracing",
+ "tracing-subscriber",
  "winresource",
 ]
 
@@ -3021,19 +2999,39 @@ dependencies = [
  "sha2 0.11.3",
  "sysinfo",
  "tar",
- "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "tokio-stream",
  "toml 1.2.3+spec-1.1.0",
  "tracing",
- "tracing-appender",
- "tracing-subscriber",
  "url",
  "windows 0.101.0",
  "windows-registry",
  "zip",
  "zstd",
+]
+
+[[package]]
+name = "spicetify-daemon"
+version = "0.0.11"
+dependencies = [
+ "anyhow",
+ "axum",
+ "fs4",
+ "notify",
+ "percent-encoding",
+ "reqwest",
+ "semver",
+ "serde_json",
+ "spicetify",
+ "tokio",
+ "tokio-stream",
+ "tower-http 0.7.1",
+ "tracing",
+ "tracing-appender",
+ "tracing-subscriber",
+ "url",
+ "winresource",
 ]
 
 [[package]]

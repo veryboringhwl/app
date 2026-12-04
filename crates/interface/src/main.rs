@@ -1,12 +1,7 @@
-use anyhow as _;
-use clap as _;
-use crossterm as _;
-use i18n_embed_fl as _;
-use ratatui as _;
-use spicetify as _;
-use tokio as _;
-use tokio_stream as _;
-use tracing as _;
+#![allow(
+    unused_crate_dependencies,
+    reason = "the binary delegates to the interface library, which owns the dependencies"
+)]
 
 fn main() {
     interface::entry::run();

@@ -1,5 +1,4 @@
 use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
 
 use tracing;
 
@@ -83,90 +82,8 @@ pub(crate) fn spotify_update_active() -> bool {
         || exists(w!("Spotify Update Started Interactive Mutex"))
 }
 
-fn base_dirs() -> directories::BaseDirs {
-    directories::BaseDirs::new().expect("unable to determine user directories")
-}
-
-struct SpotifyPackage {
-    family_name: String,
-    install_location: PathBuf,
-}
-
-static SPOTIFY_PACKAGE: LazyLock<Option<SpotifyPackage>> = LazyLock::new(|| {
-    let output = match super::command("powershell")
-        .args([
-            "-NoProfile",
-            "-Command",
-            "$p=Get-AppxPackage -Name 'SpotifyAB.SpotifyMusic'; if($p){$p.InstallLocation; \
-             $p.PackageFamilyName}",
-        ])
-        .output()
-    {
-        Ok(o) => o,
-        Err(e) => {
-            tracing::warn!("failed to run Get-AppxPackage: {e}");
-            return None;
-        }
-    };
-
-    if !output.status.success() {
-        tracing::debug!("Get-AppxPackage exited with non-zero status");
-        return None;
-    }
-
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let mut lines = stdout.lines().map(str::trim).filter(|l| !l.is_empty());
-
-    let Some(path) = lines.next() else {
-        tracing::debug!("SpotifyAB.SpotifyMusic package not found via Get-AppxPackage");
-        return None;
-    };
-
-    let Some(family) = lines.next() else {
-        tracing::warn!("Get-AppxPackage returned install location but no family name");
-        return None;
-    };
-
-    let exe = PathBuf::from(path).join("Spotify.exe");
-    if !exe.is_file() {
-        tracing::warn!("Spotify.exe not found in Store install dir: {}", exe.display());
-        return None;
-    }
-
-    tracing::info!("detected Spotify (Store) at {}", path);
-    Some(SpotifyPackage { family_name: family.to_string(), install_location: PathBuf::from(path) })
-});
-
-enum Variant {
-    Normal,
-    MsStore,
-}
-
-static VARIANT: LazyLock<Variant> = LazyLock::new(|| {
-    if SPOTIFY_PACKAGE.is_some() {
-        tracing::info!("selected MsStore variant");
-        return Variant::MsStore;
-    }
-
-    let dirs = directories::BaseDirs::new();
-    if dirs.is_some_and(|d| {
-        let p = d.data_dir().join("Spotify").join("Spotify.exe");
-        let exists = p.is_file();
-        if exists {
-            tracing::info!("detected Spotify (Desktop) at {}", p.display());
-        }
-        exists
-    }) {
-        tracing::info!("selected Normal variant");
-        return Variant::Normal;
-    }
-
-    tracing::warn!("could not detect Spotify installation, defaulting to Normal variant");
-    Variant::Normal
-});
-
-pub(crate) fn spicetify_config_dir() -> PathBuf {
-    base_dirs().data_local_dir().join("Spicetify")
+pub(crate) fn spicetify_dir() -> PathBuf {
+    super::base_dirs().data_local_dir().join("Spicetify")
 }
 
 pub(crate) const fn spotify_binary_name() -> &'static str {
@@ -193,43 +110,18 @@ pub(crate) fn unregister_url_scheme() {
 }
 
 pub(crate) fn spotify_data_dir() -> PathBuf {
-    match &*VARIANT {
-        Variant::Normal => base_dirs().data_dir().join("Spotify"),
-        Variant::MsStore => SPOTIFY_PACKAGE
-            .as_ref()
-            .expect("MsStore variant set but no install dir available")
-            .install_location
-            .clone(),
-    }
+    super::base_dirs().data_dir().join("Spotify")
 }
 
 pub(crate) fn spotify_exec() -> PathBuf {
-    match &*VARIANT {
-        Variant::Normal => base_dirs().data_dir().join("Spotify").join("Spotify.exe"),
-        Variant::MsStore => SPOTIFY_PACKAGE
-            .as_ref()
-            .expect("MsStore variant set but no package info")
-            .install_location
-            .join(spotify_binary_name()),
-    }
+    spotify_data_dir().join(spotify_binary_name())
 }
 
 pub(crate) fn offline_bnk_dir() -> PathBuf {
-    match &*VARIANT {
-        Variant::Normal => base_dirs().data_local_dir().join("Spotify"),
-        Variant::MsStore => {
-            let pkg = SPOTIFY_PACKAGE.as_ref().expect("MsStore variant set but no package info");
-            base_dirs()
-                .data_local_dir()
-                .join("Packages")
-                .join(&pkg.family_name)
-                .join("LocalState")
-                .join("Spotify")
-        }
-    }
+    super::base_dirs().data_local_dir().join("Spotify")
 }
 
-pub(crate) fn portable_config_dir() -> Option<PathBuf> {
+pub(crate) fn portable_spicetify_dir() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     let real = std::fs::canonicalize(exe).ok()?;
     let bin = real.parent()?;
@@ -244,4 +136,23 @@ pub(crate) fn portable_config_dir() -> Option<PathBuf> {
         }
     }
     None
+}
+
+pub(super) fn detect_version(exec_path: &Path) -> crate::error::Result<String> {
+    let script =
+        format!("(Get-Item -LiteralPath '{}').VersionInfo.ProductVersion", exec_path.display());
+
+    let output = super::command("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        .output()
+        .map_err(|error| anyhow::anyhow!("failed to run powershell: {error}"))?;
+
+    if output.status.success() {
+        let version = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        if !version.is_empty() {
+            return Ok(version);
+        }
+    }
+
+    Err(anyhow::anyhow!("unable to detect Spotify version on Windows"))
 }

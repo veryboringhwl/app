@@ -178,3 +178,12 @@ pub(crate) fn mutate(path: &Path, f: impl FnOnce(&mut Vault) -> bool) -> Result<
     }
     Ok(())
 }
+
+pub(crate) fn compare_versions(left: &str, right: &str) -> std::cmp::Ordering {
+    match (semver::Version::parse(left), semver::Version::parse(right)) {
+        (Ok(left_version), Ok(right_version)) => {
+            left_version.cmp(&right_version).then_with(|| left.cmp(right))
+        }
+        _ => left.cmp(right),
+    }
+}

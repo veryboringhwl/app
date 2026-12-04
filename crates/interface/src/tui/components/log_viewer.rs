@@ -6,6 +6,7 @@ use ratatui::widgets::{Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarStat
 use tracing::Level;
 
 use super::super::log_buffer::LogBuffer;
+use crate::tui::logging::LogLine;
 use crate::tui::theme::{ERROR_RED, TEXT_MUTED, WARNING_YELLOW};
 
 const SCROLL_STEP: usize = 3;
@@ -22,7 +23,7 @@ impl LogViewer {
         Self { buffer: LogBuffer::new(capacity), scroll: 0, visible_lines: 0 }
     }
 
-    pub(crate) fn push(&mut self, entry: impl Into<spicetify::logging::LogLine>) {
+    pub(crate) fn push(&mut self, entry: impl Into<LogLine>) {
         if self.scroll > 0 {
             self.scroll = self.scroll.saturating_add(1);
         }

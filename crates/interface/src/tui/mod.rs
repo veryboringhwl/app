@@ -2,6 +2,7 @@ mod app;
 pub(crate) mod components;
 mod frame_scheduler;
 pub(crate) mod log_buffer;
+pub(crate) mod logging;
 mod render;
 pub mod theme;
 
@@ -14,7 +15,6 @@ use crossterm::execute;
 use crossterm::terminal::{
     EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
 };
-use i18n_embed_fl as _;
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 use tokio::sync::broadcast;
@@ -22,15 +22,13 @@ use tokio::sync::broadcast;
 use crate::tui::frame_scheduler::FrameRequester;
 
 pub fn run(
-    mirror: Option<bool>,
     spotify_data_dir: Option<&str>,
     spotify_exec: Option<&str>,
     offline_bnk_dir: Option<&str>,
 ) -> Result<()> {
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-    spicetify::logging::init_for_tui(tx.clone())?;
-    let ctx =
-        spicetify::context::build_context(mirror, spotify_data_dir, spotify_exec, offline_bnk_dir)?;
+    logging::init_for_tui(tx.clone())?;
+    let ctx = spicetify::context::build_context(spotify_data_dir, spotify_exec, offline_bnk_dir)?;
     let mut terminal = setup_terminal()?;
 
     let runtime =

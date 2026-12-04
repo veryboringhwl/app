@@ -1,40 +1,52 @@
 use anyhow::Context;
 
+use crate::daemon_control::{
+    DaemonAutostart, bind_addr, health_check, is_daemon_running, shutdown_daemon, spawn,
+};
 use crate::error::Result;
 use crate::fl;
 
+#[derive(Debug, Clone, Copy)]
+pub enum DaemonAction {
+    Start,
+    Stop,
+    Install,
+    Uninstall,
+    Status,
+}
+
 pub(crate) fn start() -> Result<()> {
-    crate::daemon::process::spawn().with_context(|| fl!("failed-spawn-daemon"))?;
+    spawn().with_context(|| fl!("failed-spawn-daemon"))?;
     tracing::info!("{}", fl!("daemon-starting"));
     Ok(())
 }
 
 #[allow(clippy::unnecessary_wraps)]
 pub(crate) fn stop() -> Result<()> {
-    crate::daemon::shutdown_daemon();
+    shutdown_daemon();
     tracing::info!("{}", fl!("daemon-stopping-resp"));
     Ok(())
 }
 
 #[allow(clippy::unnecessary_wraps)]
 pub(crate) fn uninstall() -> Result<()> {
-    crate::daemon::DaemonManager::create().uninstall();
+    DaemonAutostart::create().uninstall();
     Ok(())
 }
 
 pub(crate) fn install() -> Result<()> {
-    crate::daemon::DaemonManager::create().install().map_err(Into::into)
+    DaemonAutostart::create().install().map_err(Into::into)
 }
 
 #[allow(clippy::unnecessary_wraps)]
 pub(crate) fn status() -> Result<()> {
-    let running = crate::daemon::is_daemon_running();
-    let installed = crate::daemon::DaemonManager::create().is_installed();
+    let running = is_daemon_running();
+    let installed = DaemonAutostart::create().is_installed();
 
     if running {
-        let addr = crate::daemon::bind_addr().to_string();
+        let addr = bind_addr().to_string();
         tracing::info!("{}", fl!("daemon-running", addr = addr));
-        if let Some(health) = crate::daemon::health_check() {
+        if let Some(health) = health_check() {
             tracing::info!("{}", fl!("daemon-status-version", version = health.version));
             tracing::info!(
                 "{}",
