@@ -1,63 +1,52 @@
-mod app;
-pub(crate) mod components;
-mod frame_scheduler;
-pub(crate) mod log_buffer;
-pub(crate) mod logging;
-mod render;
-pub mod theme;
+mod command;
+mod effect;
+mod input;
+mod log;
+mod logging;
+mod menu;
+mod modal;
+mod msg;
+mod nav;
+mod runtime;
+mod state;
+mod terminal;
+mod theme;
+mod view;
 
-use std::io;
+#[cfg(test)]
+mod preview;
 
-pub use self::app::{LayoutState, Page, RunStatus, TuiApp};
 use anyhow::Result;
-use crossterm::event::{DisableMouseCapture, EnableMouseCapture};
-use crossterm::execute;
-use crossterm::terminal::{
-    EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
-};
-use ratatui::Terminal;
-use ratatui::backend::CrosstermBackend;
-use tokio::sync::broadcast;
+use tokio::sync::mpsc;
 
-use crate::tui::frame_scheduler::FrameRequester;
+use crate::tui::state::AppState;
+use crate::tui::terminal::TerminalGuard;
 
-pub fn run(
+pub(crate) fn run(
     spotify_data_dir: Option<&str>,
     spotify_exec: Option<&str>,
     offline_bnk_dir: Option<&str>,
 ) -> Result<()> {
-    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    let (tx, rx) = mpsc::unbounded_channel();
     logging::init_for_tui(tx.clone())?;
     let ctx = spicetify::context::build_context(spotify_data_dir, spotify_exec, offline_bnk_dir)?;
-    let mut terminal = setup_terminal()?;
+    let daemon_running = spicetify::daemon_control::is_daemon_running();
+    let state = AppState::new(daemon_running);
 
-    let runtime =
-        tokio::runtime::Builder::new_current_thread().enable_time().enable_io().build()?;
-    let panic_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        runtime.block_on(async {
-            let (draw_tx, _) = broadcast::channel(1);
-            let frame_requester = FrameRequester::new(draw_tx.clone());
-            let mut app = TuiApp::new(ctx.clone(), tx, rx, frame_requester, draw_tx);
-            app.run_async(&mut terminal).await
-        })
-    }));
-    restore_terminal(&mut terminal)?;
-    match panic_result {
-        Ok(result) => result,
-        Err(payload) => std::panic::resume_unwind(payload),
+    let mut terminal = TerminalGuard::enter()?;
+    let tokio_runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+    let result = tokio_runtime.block_on(async {
+        runtime::spawn_daemon_watcher(tx.clone(), daemon_running);
+        runtime::run(terminal.terminal_mut(), state, ctx, tx, rx).await
+    });
+    let restore = terminal.restore();
+
+    match (result, restore) {
+        (Err(error), Err(restore_error)) => {
+            tracing::error!(%restore_error, "failed to restore terminal");
+            Err(error)
+        }
+        (Err(error), Ok(())) | (Ok(()), Err(error)) => Err(error),
+        (Ok(()), Ok(())) => Ok(()),
     }
-}
-
-fn setup_terminal() -> Result<Terminal<CrosstermBackend<io::Stdout>>> {
-    enable_raw_mode()?;
-    let mut stdout = io::stdout();
-    execute!(stdout, EnterAlternateScreen, EnableMouseCapture)?;
-    Terminal::new(CrosstermBackend::new(stdout)).map_err(Into::into)
-}
-
-fn restore_terminal(terminal: &mut Terminal<CrosstermBackend<io::Stdout>>) -> Result<()> {
-    disable_raw_mode()?;
-    execute!(terminal.backend_mut(), LeaveAlternateScreen, DisableMouseCapture)?;
-    terminal.show_cursor()?;
-    Ok(())
 }

@@ -51,7 +51,7 @@ pub(crate) enum CliCommand {
         #[command(subcommand)]
         action: CliPkgAction,
     },
-    #[command(about = "Update Spicetify and the daemon to the latest version")]
+    #[command(about = "Update the app to the latest version")]
     SelfUpdate,
     #[command(about = "Restore Spotify and remove Spicetify configuration (requires confirmation)")]
     Uninstall {

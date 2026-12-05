@@ -1,37 +1,15 @@
 use std::fmt;
 
 use anyhow::Result;
-use spicetify::hooks::{HookSet, ResolvedHookSets};
 use tokio::sync::mpsc::UnboundedSender;
-use tracing::Level;
 use tracing_subscriber::layer::Layer;
 use tracing_subscriber::prelude::*;
 
 use crate::logging::default_filter;
+use crate::tui::log::{LogEntry, Severity};
+use crate::tui::msg::Msg;
 
-#[derive(Debug, Clone)]
-pub(crate) struct LogLine {
-    pub(crate) level: Level,
-    pub(crate) message: String,
-}
-
-impl From<String> for LogLine {
-    fn from(message: String) -> Self {
-        Self { level: Level::INFO, message }
-    }
-}
-
-#[derive(Debug, Clone)]
-pub(crate) enum TuiEvent {
-    Log(LogLine),
-    CommandFinished { success: bool },
-    HookManifestFetched { sets: Vec<HookSet> },
-    HookSetsResolved { resolved: ResolvedHookSets },
-}
-
-pub(crate) type TuiEventSender = UnboundedSender<TuiEvent>;
-
-pub(crate) fn init_for_tui(tx: TuiEventSender) -> Result<()> {
+pub(crate) fn init_for_tui(tx: UnboundedSender<Msg>) -> Result<()> {
     let layer = TuiLogLayer { tx };
     tracing_subscriber::registry()
         .with(default_filter())
@@ -42,7 +20,7 @@ pub(crate) fn init_for_tui(tx: TuiEventSender) -> Result<()> {
 }
 
 struct TuiLogLayer {
-    tx: TuiEventSender,
+    tx: UnboundedSender<Msg>,
 }
 
 impl<S> Layer<S> for TuiLogLayer
@@ -56,9 +34,9 @@ where
     ) {
         let mut visitor = MessageVisitor::default();
         event.record(&mut visitor);
-        let message = visitor.into_message();
-        let tui_event = TuiEvent::Log(LogLine { level: *event.metadata().level(), message });
-        if let Err(error) = self.tx.send(tui_event) {
+        let entry =
+            LogEntry::output(Severity::from(*event.metadata().level()), visitor.into_message());
+        if let Err(error) = self.tx.send(Msg::Log(entry)) {
             tracing::debug!(error = %error, "tui log receiver dropped");
         }
     }
@@ -67,24 +45,52 @@ where
 #[derive(Default)]
 struct MessageVisitor {
     message: Option<String>,
+    fields: Vec<String>,
 }
 
 impl MessageVisitor {
     fn into_message(self) -> String {
-        self.message.unwrap_or_default()
+        let mut line = self.message.unwrap_or_default();
+        if !self.fields.is_empty() {
+            if !line.is_empty() {
+                line.push(' ');
+            }
+            line.push_str(&self.fields.join(" "));
+        }
+        line
+    }
+
+    fn record(&mut self, field: &tracing::field::Field, value: String) {
+        if field.name() == "message" {
+            self.message = Some(value);
+        } else {
+            self.fields.push(format!("{}={}", field.name(), value));
+        }
     }
 }
 
 impl tracing::field::Visit for MessageVisitor {
     fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn fmt::Debug) {
-        if field.name() == "message" {
-            self.message = Some(format!("{value:?}"));
-        }
+        self.record(field, format!("{value:?}"));
     }
 
     fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
-        if field.name() == "message" {
-            self.message = Some(value.to_string());
-        }
+        self.record(field, value.to_string());
+    }
+
+    fn record_bool(&mut self, field: &tracing::field::Field, value: bool) {
+        self.record(field, value.to_string());
+    }
+
+    fn record_i64(&mut self, field: &tracing::field::Field, value: i64) {
+        self.record(field, value.to_string());
+    }
+
+    fn record_u64(&mut self, field: &tracing::field::Field, value: u64) {
+        self.record(field, value.to_string());
+    }
+
+    fn record_f64(&mut self, field: &tracing::field::Field, value: f64) {
+        self.record(field, value.to_string());
     }
 }
